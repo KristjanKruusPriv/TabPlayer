@@ -1,11 +1,17 @@
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { expect,it } from 'vitest';
 import { exporter,importer,model,Settings } from '@coderline/alphatab';
 import { strFromU8,strToU8,unzipSync,zipSync } from 'fflate';
-import type { HarmonyChord } from '../editor/harmony-types';
+import type { ChordRecipe,HarmonyChord } from '../editor/harmony-types';
 import { music,noteAt,target } from '../editor/fixtures';
+import { buildDocument } from '../engine';
+import { selectScore } from '../export/selection';
 import { applyHarmonyEdit } from '../harmony/edits';
 import { getHarmonyChord } from '../harmony/chord-source';
+import { formatChordName } from '../harmony/chords';
+import { blankProject } from '../project';
+import { exportGpInterchange,loadInterchangeScore } from './gp';
 import { readGpifHarmony,writeGpifHarmony } from './harmony';
 import { projectGpifTracks } from './xml';
 
@@ -43,9 +49,8 @@ it('writes_explicit_fingers_and_literal_reversed_string_relative_fret_fields_in_
     expect([...diagram.querySelectorAll(':scope > Fret')].map(node=>[node.getAttribute('string'),node.getAttribute('fret')])).toEqual([['5','1'],['4','2'],['3','3'],['2','3'],['1','1']]);
     expect([...diagram.querySelectorAll('Fingering > Position')].map(node=>[node.getAttribute('finger'),node.getAttribute('fret'),node.getAttribute('string')])).toEqual([['Index','1','5'],['Index','1','1'],['Middle','2','4'],['Ring','3','3'],['Pinky','3','2'],['Thumb','-3','0']]);
     expect([...diagram.querySelectorAll(':scope > Property')].map(node=>[node.getAttribute('name'),node.getAttribute('value')])).toEqual([['ShowName','false'],['ShowDiagram','true'],['ShowFingering','false']]);
-    expect([...diagram.children].map(node=>node.tagName)).toEqual(['Fret','Fret','Fret','Fret','Fret','Fingering','Property','Property','Property','Chord']);
-    // The public exporter emits this C-major placeholder even for Cm. The adapter must not invent theory metadata.
-    expect(diagram.querySelector('Chord > Degree[interval="Third"]')?.getAttribute('alteration')).toBe('Major');expect(diagram.querySelectorAll('Chord')).toHaveLength(1);
+    expect([...diagram.children].map(node=>node.tagName)).toEqual(['Fret','Fret','Fret','Fret','Fret','Fingering','Property','Property','Property']);
+    expect(item.querySelector(':scope > Chord > Degree[interval="Third"]')?.getAttribute('alteration')).toBe('Minor');
   }
   expect(model.JsonConverter.scoreToJson(score)).toBe(before);expect(serialize(doc)).not.toMatch(/TabPlayer|ScaleDiagram|recipe/);
 });
@@ -67,6 +72,130 @@ it('preserves_first_fret_zero_wide_hidden_and_zero_string_name_only_standard_fie
     const value:HarmonyChord={...definition(),name:' legacy ',nameMode:'manual',recipe:null,firstFret:0,frets,fingers:frets.map(()=>-1),barreFrets:[],showName:false,showDiagram:false,showFingering:false};applyHarmonyEdit(score,{type:'setHarmonyChord',target,chord:value,fillEmptyBeat:false},5);
     const entries=raw(score),doc=parse(strFromU8(entries[path]));writeGpifHarmony(score,doc);entries[path]=strToU8(serialize(doc));const reopened=importer.ScoreLoader.loadScoreFromBytes(zipSync(entries),settings);readGpifHarmony(reopened,doc);expect(getHarmonyChord(noteAt(reopened).beat.chord!)).toEqual(value);
   }
+});
+
+it.each(['4294967295','2147483647'])('imports native Guitar Pro base fret %s as -1',nativeBase=>{
+  const score=music();
+  const value:HarmonyChord={...definition(),name:'C/E',nameMode:'manual',recipe:null,firstFret:0,frets:[0,1,0,2,3,0],fingers:[0,1,-1,2,3,-2],barreFrets:[]};
+  applyHarmonyEdit(score,{type:'setHarmonyChord',target,chord:value,fillEmptyBeat:false},4);
+  const entries=raw(score),doc=parse(strFromU8(entries[path]));
+  writeGpifHarmony(score,doc);
+  const diagrams=[...doc.querySelectorAll('Diagram[baseFret="-1"]')];
+  expect(diagrams).toHaveLength(2);
+  for(const diagram of diagrams)diagram.setAttribute('baseFret',nativeBase);
+  entries[path]=strToU8(serialize(doc));
+  const reopened=loadInterchangeScore(zipSync(entries),settings);
+  expect(getHarmonyChord(noteAt(reopened).beat.chord!)).toEqual(value);
+});
+
+it.each([[1,'4294967295'],[10,'4294967295'],[10,'4294967286']])('imports native no-finger positions at first fret %i encoded as %s',(firstFret,encodedFret)=>{
+  const score=music();
+  const chord:HarmonyChord={...definition(),name:'Native muted strings',nameMode:'manual',recipe:null,firstFret,
+    frets:[-1,firstFret,-1,-1,-1,-1],fingers:[-1,1,-1,-1,-1,-1],barreFrets:[]};
+  applyHarmonyEdit(score,{type:'setHarmonyChord',target,chord,fillEmptyBeat:false},4);
+  const entries=unzipSync(exportGpInterchange(score,settings)),doc=parse(strFromU8(entries[path]));
+  const positions=doc.querySelectorAll('Diagram > Fingering > Position[finger="None"]');
+  expect(positions).toHaveLength(10);
+  for(const position of positions)position.setAttribute('fret',encodedFret);
+  entries[path]=strToU8(serialize(doc));
+  expect(getHarmonyChord(noteAt(loadInterchangeScore(zipSync(entries),settings)).beat.chord!)).toEqual(chord);
+});
+
+const highOpen=():HarmonyChord=>({...definition(),name:'F#dim/A',nameMode:'manual',recipe:null,firstFret:5,
+  frets:[5,7,5,7,0,8],fingers:[1,3,1,2,-1,4],barreFrets:[5]});
+
+it('reads zero as an open fret only in a native high-position GP diagram',()=>{
+  const score=music(),chord=highOpen();
+  // Older exports count every value relative to the diagram's base, including zero.
+  applyHarmonyEdit(score,{type:'setHarmonyChord',target,chord:{...chord,frets:[5,7,5,7,4,8]},fillEmptyBeat:false},4);
+  const entries=raw(score),doc=parse(strFromU8(entries[path]));
+  for(const diagram of doc.querySelectorAll('Diagram')){
+    const finger=doc.createElement('Position');
+    for(const [name,value] of Object.entries({string:'1',fret:'0',finger:'None'}))finger.setAttribute(name,value);
+    diagram.querySelector('Fingering')!.append(finger);
+  }
+  const reopen=()=>{entries[path]=strToU8(serialize(doc));return getHarmonyChord(noteAt(loadInterchangeScore(zipSync(entries),settings)).beat.chord!);};
+  expect(reopen()).toMatchObject({firstFret:5,frets:[5,7,5,7,4,8],fingers:[1,-2,1,-2,-1,-2]});
+  for(const diagram of doc.querySelectorAll('Diagram')){
+    diagram.removeAttribute('barStates');diagram.setAttribute('barsStates','1 1 1 1 1');
+  }
+  expect(reopen()).toMatchObject({firstFret:5,frets:chord.frets,fingers:[1,-2,1,-2,-1,-2]});
+});
+
+it.each([-1,-2])('writes a high-position chord with an open string and finger value %i in both lists',finger=>{
+  const score=music(),chord=highOpen();chord.fingers[4]=finger;
+  applyHarmonyEdit(score,{type:'setHarmonyChord',target,chord,fillEmptyBeat:false},4);
+  const bytes=exportGpInterchange(score,settings),doc=parse(strFromU8(unzipSync(bytes)[path]));
+  const diagrams=doc.querySelectorAll('Item > Diagram');expect(diagrams).toHaveLength(2);
+  for(const diagram of diagrams){
+    expect(diagram.getAttribute('baseFret')).toBe('4');
+    expect(diagram.getAttribute('barsStates')).toBe('1 1 1 1 1');
+    expect(diagram.querySelector('Fret[string="1"]')?.getAttribute('fret')).toBe('0');
+    const position=diagram.querySelector('Fingering > Position[string="1"]');
+    if(finger===-1)expect([position?.getAttribute('finger'),position?.getAttribute('fret')]).toEqual(['None','0']);
+    else expect(position).toBeNull();
+  }
+  expect(getHarmonyChord(noteAt(loadInterchangeScore(bytes,settings)).beat.chord!)).toEqual(chord);
+});
+
+it('re-exports the declared theory of a native Dm/F diagram after project replay and export selection',()=>{
+  const score=music(),value:HarmonyChord={...definition(),name:'Dm/F',nameMode:'manual',recipe:null,firstFret:1,frets:[1,3,2,0,0,1],fingers:[2,4,3,-1,-1,1],barreFrets:[]};
+  applyHarmonyEdit(score,{type:'setHarmonyChord',target,chord:value,fillEmptyBeat:false},4);
+  const entries=unzipSync(exportGpInterchange(score,settings)),doc=parse(strFromU8(entries[path]));
+  const theory=parse('<Chord><KeyNote step="D" accidental="Natural"/><BassNote step="F" accidental="Natural"/><Degree interval="Third" alteration="Minor" omitted="false"/><Degree interval="Fifth" alteration="Perfect" omitted="false"/></Chord>').documentElement;
+  for(const item of doc.querySelectorAll('Item[name="Dm/F"]')){
+    item.querySelector('Diagram > Chord')?.remove();
+    item.append(doc.importNode(theory,true));
+  }
+  entries[path]=strToU8(serialize(doc));
+  const bytes=Buffer.from(zipSync(entries));
+  const base={kind:'file' as const,filename:'native-chord.gp',bytesBase64:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex')};
+  const project={...blankProject(),base,edits:[{type:'setBeatText' as const,target,text:'Unrelated edit'}]};
+  const reopened=buildDocument(JSON.parse(JSON.stringify(project))).score;
+  expect(getHarmonyChord(noteAt(reopened).beat.chord!)).toEqual(value);
+  const selection=selectScore(reopened,{tracks:[0],range:null});
+  const output=parse(strFromU8(unzipSync(exportGpInterchange(selection,settings))[path]));
+  const chords=[...output.querySelectorAll('Item[name="Dm/F"] > Chord')];
+  expect(chords).toHaveLength(2);
+  for(const chord of chords)expect(chord.isEqualNode(theory)).toBe(true);
+  expect(output.querySelector('Item[name="Dm/F"] > Diagram > Chord')).toBeNull();
+
+  noteAt(selection).beat.chord!.name='Renamed chord';
+  const renamed=parse(strFromU8(unzipSync(exportGpInterchange(selection,settings))[path]));
+  expect(renamed.querySelector('Item[name="Renamed chord"] > Chord')).toBeNull();
+});
+
+const theoryCases: Array<{recipe:Partial<ChordRecipe>;key:string[];bass:string[];degrees:string[]}>=[
+  {recipe:{bass:{step:2,alteration:0}},key:['C','Natural'],bass:['E','Natural'],degrees:['Third:Major','Fifth:Perfect']},
+  {recipe:{root:{step:1,alteration:0},formula:'minor',bass:{step:3,alteration:0}},key:['D','Natural'],bass:['F','Natural'],degrees:['Third:Minor','Fifth:Perfect']},
+  {recipe:{root:{step:0,alteration:1},formula:'13',alterations:[{degree:5,shift:1},{degree:9,shift:-1}],omissions:[11]},key:['C','Sharp'],bass:['C','Sharp'],degrees:['Third:Major','Fifth:Augmented','Seventh:Minor','Ninth:Diminished','Eleventh:Perfect:true','Thirteenth:Perfect']},
+  {recipe:{root:{step:2,alteration:-1},formula:'dim7',omissions:[1]},key:['E','Flat'],bass:['E','Flat'],degrees:['Third:Minor','Fifth:Diminished','Seventh:Diminished']},
+  {recipe:{formula:'sus2'},key:['C','Natural'],bass:['C','Natural'],degrees:['Second:Major','Fifth:Perfect']},
+  {recipe:{formula:'6'},key:['C','Natural'],bass:['C','Natural'],degrees:['Third:Major','Fifth:Perfect','Sixth:Major']},
+  {recipe:{formula:'11'},key:['C','Natural'],bass:['C','Natural'],degrees:['Third:Major','Fifth:Perfect','Seventh:Minor','Ninth:Perfect','Eleventh:Perfect']},
+];
+
+it.each(theoryCases)('writes native theory for an authored recipe $recipe',({recipe:fields,key,bass,degrees})=>{
+  const recipe:ChordRecipe={root:{step:0,alteration:0},formula:'major',alterations:[],omissions:[],bass:null,...fields};
+  const chord:HarmonyChord={...definition(),name:formatChordName(recipe),recipe,frets:Array(6).fill(-1),fingers:Array(6).fill(-2),barreFrets:[]};
+  const bytes=Buffer.from(exportGpInterchange(music(),settings));
+  const base={kind:'file' as const,filename:'chord-base.gp',bytesBase64:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex')};
+  const project={...blankProject(),base,edits:[{type:'setHarmonyChord' as const,target,chord,fillEmptyBeat:false}]};
+  const source=buildDocument(JSON.parse(JSON.stringify(project))).score;
+  const score=selectScore(source,{tracks:[0],range:null});
+  const output=parse(strFromU8(unzipSync(exportGpInterchange(score,settings))[path]));
+  expect(getHarmonyChord(noteAt(score).beat.chord!)).toEqual(chord);
+  const definitions=[...output.querySelectorAll('Item > Chord')];
+  expect(definitions).toHaveLength(2);
+  for(const elements of definitions){
+    for(const [tag,expected] of [['KeyNote',key],['BassNote',bass]] as const){
+      const note=elements.querySelector(tag)!;
+      expect([note.getAttribute('step'),note.getAttribute('accidental')]).toEqual(expected);
+    }
+    expect([...elements.querySelectorAll('Degree')].map(node=>['interval','alteration','omitted'].map(name=>node.getAttribute(name)).join(':')))
+      .toEqual(degrees.map(degree=>degree.endsWith(':true')?degree:degree+':false'));
+  }
+  expect(output.querySelector('Item > Diagram > Chord')).toBeNull();
 });
 
 it('preserves_declared_order_of_coherent_compatible_explicit_barres_using_position_order',()=>{

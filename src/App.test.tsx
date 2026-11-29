@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import {withSystemGaps} from './engraving/system-gaps';
+import { readFileSync } from 'node:fs';
+import { scoreFromMusicClip } from './editor/clipboard-source';
+import { getPartialCapo,setPartialCapo } from './editor/partial-capo';
+import { exportGpInterchange } from './interchange/gp';
 import { defaultEngraving } from './engraving/projection';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act,cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -8,7 +12,7 @@ import { forgetSessionViewDefaults,standardViewDefaults,writeViewDefaults } from
 import '@testing-library/jest-dom/vitest';
 import userEvent from '@testing-library/user-event';
 import type { BarDesign } from './ScoreView';
-import {importer} from '@coderline/alphatab';
+import {exporter,importer,Settings,model} from '@coderline/alphatab';
 import { WorkspaceApp,type WorkspaceSession } from './workspace/WorkspaceApp';
 import { WorkspaceController } from './workspace/WorkspaceController';
 import type { DocumentSnapshot,NativeWorkspaceBridge,WorkspaceSnapshot } from './workspace/types';
@@ -615,6 +619,879 @@ it('keeps copied music across New, with one repeated paste command',async()=>{
   expect(destination.getState().snapshot.project.edits).toHaveLength(1);expect(destination.getState().snapshot.project.edits[0]).toMatchObject({type:'pasteMusic',options:{count:2}});
   closeDialog();expect(currentBeat(destination).notes[0].fret).toBe(5);click('Undo');await waitFor(()=>expect(destination.getState().score.masterBars).toHaveLength(4));
 });
+it('keeps the cut available for internal paste if the Windows clipboard is busy',async()=>{
+  const c=await setup();
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.copyMidiFile=vi.fn().mockRejectedValue(new Error('Clipboard busy'));
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(11);
+  await typeFret(3);await waitFor(()=>expect(currentBeat(c).notes).toHaveLength(1));
+  click('Select bar');
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  fireEvent.keyDown(workspace,{key:'x',ctrlKey:true});
+  expect(await screen.findByRole('alert')).toHaveTextContent('You can paste this music in TabPlayer');
+  expect(bridge.copyMidiFile).toHaveBeenCalledWith(expect.any(Uint8Array));
+  expect(currentBeat(c).notes).toHaveLength(0);
+  fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(currentBeat(c).notes[0]?.fret).toBe(3));
+  expect(screen.queryByText(/Copy to the system clipboard failed/)).not.toBeInTheDocument();
+});
+it('pastes the internal clip while its published MIDI still owns the busy Windows clipboard',async()=>{
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  const paste=()=>fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+  let sequence=12;
+  bridge.clipboardSequence=vi.fn(async()=>sequence);
+  bridge.copyMidiFile=vi.fn(async()=>{
+    sequence=13;
+    return sequence;
+  });
+  const readMidi=vi.fn<NonNullable<NativeBridge['readMidiClipboard']>>().mockRejectedValue(new Error('Clipboard busy'));
+  const readText=vi.fn<NonNullable<NativeBridge['readClipboardText']>>();
+  bridge.readMidiClipboard=readMidi;
+  bridge.readClipboardText=readText;
+  await typeFret(3);await waitFor(()=>expect(currentBeat(c).notes[0]?.fret).toBe(3));
+  fireEvent.keyDown(workspace,{key:'c',ctrlKey:true});
+  await waitFor(()=>expect(bridge.copyMidiFile).toHaveBeenCalledOnce());
+  paste();
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(2));
+  expect(currentBeat(c).notes[0]?.fret).toBe(3);
+  expect(readMidi).not.toHaveBeenCalled();
+  expect(readText).not.toHaveBeenCalled();
+
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  sequence=14;
+  const text=['e|----------------|','B|----------------|','G|----------------|','D|----------------|','A|----------------|','E|0---3---5---7---|'].join('\r\n');
+  readMidi.mockResolvedValue(new Uint8Array());
+  readText.mockResolvedValue({sequence,text});
+  paste();
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(2));
+  expect(currentBeat(c).notes[0]?.realValue).toBe(40);
+  expect(readMidi).toHaveBeenCalledWith(true,13);
+});
+it('ordinary Paste reports a newer Guitar Pro copy without adding an earlier TabPlayer phrase',async()=>{
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  const gp=vi.fn<()=>Promise<number|null>>().mockResolvedValue(15);bridge.guitarProCopySequence=gp;
+  const workspace=screen.getByRole('region',{name:'Score workspace'}),paste=()=>fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+  paste();expect(await screen.findByRole('alert')).toHaveTextContent('TabPlayer cannot read the selected Guitar Pro notes');
+  await typeFret(3);await waitFor(()=>expect(currentBeat(c).notes).toHaveLength(1));
+  click('Select bar');fireEvent.keyDown(workspace,{key:'c',ctrlKey:true});
+  await waitFor(()=>expect(gp).toHaveBeenCalledTimes(2));gp.mockResolvedValue(16);
+  const before=c.getState().snapshot.project;
+  paste();expect(await screen.findByRole('alert')).toHaveTextContent('No music was pasted');
+  expect(c.getState().snapshot.project).toEqual(before);
+});
+
+it('pastes a Windows MIDI file over an older internal copy and undoes the paste as one edit',async()=>{
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.copyMidiFile=vi.fn().mockResolvedValue(16);
+  await typeFret(3);await waitFor(()=>expect(currentBeat(c).notes[0]?.fret).toBe(3));
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  fireEvent.keyDown(workspace,{key:'c',ctrlKey:true});
+  await waitFor(()=>expect(bridge.copyMidiFile).toHaveBeenCalledTimes(1));
+  // A 480-PPQ MIDI file with E4 eighth, G4 quarter, and a trailing eighth rest.
+  const midi=new Uint8Array([
+    77,84,104,100,0,0,0,6,0,0,0,1,1,224,77,84,114,107,0,0,0,23,
+    0,144,64,100,129,112,128,64,0,0,144,67,100,131,96,128,67,0,129,112,255,47,0,
+  ]);
+  bridge.readMidiClipboard=vi.fn().mockResolvedValueOnce(midi).mockResolvedValue(new Uint8Array());
+  const before=c.getState().snapshot.project.edits.length;
+  fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(c.getState().score.tracks[0].staves[0].bars[0].voices[0].beats.slice(0,3)
+    .map(beat=>[beat.playbackDuration,beat.notes.map(note=>note.realValue)]))
+    .toEqual([[480,[64]],[960,[67]],[480,[]]]));
+  expect(bridge.readMidiClipboard).toHaveBeenCalledWith(true,16);
+  expect(c.getState().snapshot.project.edits).toHaveLength(before+1);
+  click('Undo');await waitFor(()=>expect(currentBeat(c).notes[0]?.fret).toBe(3));
+  fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(before+1));
+  expect(currentBeat(c).notes[0]?.fret).toBe(3);
+});
+
+it('pastes ASCII tablature from the Windows text clipboard and ignores text copied before a newer internal clip',async()=>{
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  const workspace=screen.getByRole('region',{name:'Score workspace'}),paste=()=>fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+  const text=['e|----------------|','B|----------------|','G|----------------|','D|----------------|','A|----------------|','E|0---3---5---7---|'].join('\r\n');
+  const read=vi.fn().mockResolvedValue({sequence:35,text:'This is a note to the score editor.'});
+  bridge.readClipboardText=read;
+  paste();await waitFor(()=>expect(read).toHaveBeenCalledOnce());
+  expect(c.getState().snapshot.project.edits).toHaveLength(0);
+  read.mockResolvedValue({sequence:36,text});
+  await typeFret(4);await waitFor(()=>expect(currentBeat(c).notes[0]?.fret).toBe(4));
+  bridge.clipboardSequence=vi.fn().mockResolvedValue(36);
+  bridge.copyMidiFile=vi.fn().mockRejectedValue(new Error('Clipboard busy'));
+  fireEvent.keyDown(workspace,{key:'c',ctrlKey:true});await screen.findByRole('alert');
+  paste();await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(2));
+  expect(currentBeat(c).notes[0]?.fret).toBe(4);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  vi.mocked(bridge.clipboardSequence).mockResolvedValue(37);
+  read.mockResolvedValue({sequence:37,text});
+  paste();await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(2));
+  const written=c.getState().score.tracks[0].staves[0].bars[0].voices[0].beats;
+  expect(written.map(beat=>[beat.playbackDuration,beat.notes[0]?.realValue])).toEqual([[960,40],[960,43],[960,45],[960,47]]);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  expect(currentBeat(c).notes[0]?.fret).toBe(4);
+});
+
+it('copies only the selected notes as ASCII text and retains the exact TabPlayer clip for internal Paste',async()=>{
+  const first={track:0,staff:0,bar:0,voice:0,beat:0};
+  const c=await setup({...blankProject(),edits:[
+    {type:'setNote',target:first,string:6,fret:7},
+    {type:'setNote',target:{...first,beat:1},string:6,fret:11},
+  ]}),bridge=documentBridges.get(c.getState().documentId)!;
+  const write=vi.fn<NonNullable<NativeBridge['writeClipboardText']>>().mockResolvedValue(38);
+  bridge.writeClipboardText=write;
+  click('Copy as ASCII Tab');await waitFor(()=>expect(write).toHaveBeenCalledOnce());
+  const text=write.mock.calls[0][0];
+  expect(text).toMatch(/^e\s*\|-+7-+\|/m);
+  expect(text).not.toContain('11');
+  expect(c.getState().snapshot.project.edits).toHaveLength(2);
+  bridge.readClipboardText=vi.fn().mockResolvedValue({sequence:38,text});
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  fireEvent.keyDown(workspace,{key:'ArrowRight'});
+  fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(3));
+  const beats=c.getState().score.tracks[0].staves[0].bars[0].voices[0].beats;
+  expect(beats.slice(0,2).map(beat=>[beat.playbackDuration,beat.notes[0]?.fret])).toEqual([[960,7],[960,7]]);
+});
+
+it('copies to Guitar Pro only on the explicit command and keeps its result available for internal Paste',async()=>{
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  const send=vi.fn().mockResolvedValue(43),midi=vi.fn().mockResolvedValue(undefined);
+  bridge.copyToGuitarPro=send;bridge.copyMidiFile=midi;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(43);
+  await typeFret(3);await waitFor(()=>expect(currentBeat(c).notes).toHaveLength(1));
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  fireEvent.keyDown(workspace,{key:'c',ctrlKey:true});await waitFor(()=>expect(midi).toHaveBeenCalledTimes(1));
+  expect(send).not.toHaveBeenCalled();
+  const before=c.getState().snapshot.project.edits.length;
+  click('Copy to Guitar Pro');await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
+  expect(send).toHaveBeenCalledWith(expect.any(Uint8Array),1,false);
+  expect(midi).toHaveBeenCalledTimes(1);expect(c.getState().snapshot.project.edits).toHaveLength(before);
+  send.mockRejectedValueOnce(new Error('Open one Guitar Pro 8 score window.'));
+  click('Copy to Guitar Pro');expect(await screen.findByRole('alert')).toHaveTextContent('Open one Guitar Pro 8 score window.');
+  fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)?.type).toBe('pasteMusic'));
+});
+
+it('reports a lossy native bend before changing the clipboard and still allows internal Copy',async()=>{
+  const target={track:0,staff:0,bar:0,voice:0,beat:0},string=6;
+  const points=[[0,0],[15,4],[30,2],[45,6],[60,0]].map(([offset,value])=>({offset,value}));
+  const c=await setup({...blankProject(),edits:[{type:'setNote',target,string,fret:3},
+    {type:'setNoteTechniques',target,string,patch:{bend:{type:model.BendType.Custom,style:model.BendStyle.Default,points}}}]}),bridge=documentBridges.get(c.getState().documentId)!;
+  const send=vi.fn().mockResolvedValue(43),midi=vi.fn().mockResolvedValue(undefined);
+  bridge.copyToGuitarPro=send;bridge.copyMidiFile=midi;
+  const history=c.getState().snapshot.project.edits;
+  click('Copy to Guitar Pro');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Guitar Pro cannot preserve the bend curve');
+  expect(send).not.toHaveBeenCalled();expect(midi).not.toHaveBeenCalled();
+  expect(c.getState().snapshot.project.edits).toEqual(history);
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  fireEvent.keyDown(workspace,{key:'c',ctrlKey:true});await waitFor(()=>expect(midi).toHaveBeenCalledOnce());
+  fireEvent.keyDown(workspace,{key:'ArrowRight'});
+  fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)?.type).toBe('pasteMusic'));
+  expect(c.getState().score.tracks[0].staves[0].bars[0].voices[0].beats[1].notes[0].bendPoints).toEqual(points);
+});
+
+it('copies complete bars to Guitar Pro when the selected range spans tracks',async()=>{
+  const first={track:0,staff:0,bar:0,voice:0,beat:0},second={...first,track:1};
+  const c=await setup({...blankProject(),edits:[
+    {type:'addTrack',name:'Second guitar',program:25,tuning:[64,59,55,50,45,40]},
+    {type:'setNote',target:first,string:6,fret:0},
+    {type:'setNote',target:{...first,beat:3},string:6,fret:5},
+    {type:'setNote',target:second,string:1,fret:0},
+    {type:'setNote',target:{...second,beat:3},string:1,fret:3},
+  ]});
+  const send=vi.fn<NonNullable<NativeBridge['copyToGuitarPro']>>().mockResolvedValue(44);
+  documentBridges.get(c.getState().documentId)!.copyToGuitarPro=send;
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'ArrowRight',shiftKey:true});
+  const scope=inProperties(()=>screen.getByRole('combobox',{name:/^Selection scope/}));
+  fireEvent.change(scope.found,{target:{value:'all'}});
+  fireEvent.click(screen.getByRole('button',{name:'Apply selection scope'}));scope.done();
+  const before=c.getState().snapshot.project.edits.length;
+  click('Copy to Guitar Pro');await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+  const [bytes,beats,allTracks]=send.mock.calls[0];
+  expect([beats,allTracks]).toEqual([0,true]);
+  const score=importer.ScoreLoader.loadScoreFromBytes(bytes,new Settings());
+  expect(score.masterBars).toHaveLength(1);
+  expect(score.tracks.map(track=>track.staves[0].bars[0].voices[0].beats.flatMap(beat=>
+    beat.notes.map(note=>[beat.playbackStart,note.realValue])))).toEqual([[[0,64],[2880,69]],[[0,40],[2880,43]]]);
+  expect(c.getState().snapshot.project.edits).toHaveLength(before);
+});
+
+it('uses All-Track Copy for one explicit whole-measure selection in Copy to Guitar Pro',async()=>{
+  const c=await setup(blankProject());
+  const send=vi.fn<NonNullable<NativeBridge['copyToGuitarPro']>>().mockResolvedValue(45);
+  documentBridges.get(c.getState().documentId)!.copyToGuitarPro=send;
+  click('Select bar');
+  click('Copy to Guitar Pro');
+  await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+  expect(send.mock.calls[0].slice(1)).toEqual([0,true]);
+});
+
+it('uses the Musical clipboard mode for one-track Copy to Guitar Pro',async()=>{
+  const c=await setup({...blankProject(),edits:[{type:'setScoreInfo',title:'Copy control',artist:'',tempo:173}]});
+  const send=vi.fn<NonNullable<NativeBridge['copyToGuitarPro']>>().mockResolvedValue(45);
+  documentBridges.get(c.getState().documentId)!.copyToGuitarPro=send;
+  const before=c.getState().snapshot.project.edits.length;
+  click('Select bar');
+  const dialog=openProperties('Selection');
+  fireEvent.click(dialog.getByText('Musical clipboard',{selector:'summary',exact:true}));
+  fireEvent.change(dialog.getByRole('combobox',{name:'Copy/cut mode'}),{target:{value:'multiTrack'}});
+  fireEvent.click(dialog.getByRole('button',{name:'Copy to Guitar Pro'}));
+  await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+  const [bytes,beats,allTracks]=send.mock.calls[0];
+  expect([beats,allTracks]).toEqual([0,true]);
+  const score=importer.ScoreLoader.loadScoreFromBytes(bytes,new Settings());
+  expect(score.tracks).toHaveLength(1);
+  expect(score.masterBars).toHaveLength(1);
+  expect(score.tempo).toBe(173);
+  expect(c.getState().snapshot.project.edits).toHaveLength(before);
+  expect(screen.queryByRole('dialog',{name:'Properties'})).not.toBeInTheDocument();
+});
+
+it('opts into outgoing Guitar Pro sounds and sections independently',async()=>{
+  const c=await setup(blankProject());
+  let finish!:(sequence:number)=>void;
+  const send=vi.fn<NonNullable<NativeBridge['copyToGuitarPro']>>().mockResolvedValueOnce(45)
+    .mockImplementation(()=>new Promise(resolve=>{finish=resolve;}));
+  documentBridges.get(c.getState().documentId)!.copyToGuitarPro=send;
+  const open=()=>{
+    click('Copy to Guitar Pro for Special Paste…');
+    return within(screen.getByRole('dialog',{name:'Copy to Guitar Pro for Special Paste'}));
+  };
+  let dialog=open();
+  const [sounds,sections]=dialog.getAllByRole('checkbox');
+  expect(sounds).not.toBeChecked();expect(sections).not.toBeChecked();
+  fireEvent.click(sounds);expect(sections).not.toBeChecked();
+  fireEvent.click(dialog.getByRole('button',{name:'Copy'}));
+  expect(await screen.findByText('Copied. Paste in Guitar Pro.')).toBeInTheDocument();
+  expect(send).toHaveBeenCalledOnce();
+  expect(send.mock.calls[0].slice(1)).toEqual([0,true]);
+
+  dialog=open();
+  const [freshSounds,freshSections]=dialog.getAllByRole('checkbox');
+  expect(freshSounds).not.toBeChecked();expect(freshSections).not.toBeChecked();
+  fireEvent.click(freshSections);expect(freshSounds).not.toBeChecked();
+  fireEvent.click(dialog.getByRole('button',{name:'Copy'}));
+  await waitFor(()=>expect(send).toHaveBeenCalledTimes(2));
+  expect(send.mock.calls[1].slice(1)).toEqual([0,true]);
+  expect(screen.getByText('Copying to Guitar Pro… Wait before switching apps.')).toBeInTheDocument();
+  expect(screen.queryByText('Copied. Paste in Guitar Pro.')).not.toBeInTheDocument();
+  finish(46);
+  expect(await screen.findByText('Copied. Paste in Guitar Pro.')).toBeInTheDocument();
+});
+
+it('reads the Guitar Pro receiver tempo only when selected and stages the reset',async()=>{
+  const c=await setup({...blankProject(),edits:[{type:'setScoreInfo',title:'Source tempo control',artist:'',tempo:96}]});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  const send=vi.fn<NonNullable<NativeBridge['copyToGuitarPro']>>().mockResolvedValue(47);
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProTempo']>>().mockResolvedValue({bpm:173,unit:2,linear:false,visible:true,hasPrefix:false});
+  bridge.copyToGuitarPro=send;bridge.readGuitarProTempo=read;
+  click('Copy to Guitar Pro');await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+  expect(read).not.toHaveBeenCalled();
+
+  click('Copy to Guitar Pro for Special Paste…');
+  const dialog=within(screen.getByRole('dialog',{name:'Copy to Guitar Pro for Special Paste'}));
+  const tempo=dialog.getByRole('checkbox',{name:'Source tempo'});
+  const rampNotice='TabPlayer preserves a tempo ramp before the insert';
+  expect(tempo).not.toBeChecked();
+  expect(dialog.queryByText(rampNotice,{exact:false})).not.toBeInTheDocument();
+  fireEvent.click(tempo);
+  expect(dialog.getByText(rampNotice,{exact:false})).toBeInTheDocument();
+  fireEvent.click(dialog.getByRole('button',{name:'Copy'}));
+  await waitFor(()=>expect(send).toHaveBeenCalledTimes(2));
+  expect(read).toHaveBeenCalledOnce();
+  const [bytes,beats,allTracks]=send.mock.calls[1];
+  expect([beats,allTracks]).toEqual([0,true]);
+  const staged=importer.ScoreLoader.loadScoreFromBytes(bytes,new Settings());
+  expect(staged.masterBars[0].tempoAutomations.map(event=>[event.ratioPosition,event.value])).toEqual([[0,96],[1,173]]);
+});
+
+it.for([
+  {name:'the ending tempo mark in the next selected measure',includesEnd:true},
+  {name:'the ending tempo mark outside the selection',includesEnd:false},
+])('copies a source tempo ramp with $name',async({includesEnd})=>{
+  const target={track:0,staff:0,bar:1,voice:0,beat:0};
+  const c=await setup({...blankProject(),edits:[
+    {type:'replaceTempoAutomations',points:[{bar:0,ratio:0,bpm:96,linear:true},{bar:2,ratio:0,bpm:176,linear:false}]},
+    {type:'setNote',target,string:6,fret:4},
+    {type:'setNote',target:{...target,bar:2},string:6,fret:8},
+  ]},undefined,{view:{target}});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  const send=vi.fn<NonNullable<NativeBridge['copyToGuitarPro']>>().mockResolvedValue(48);
+  bridge.copyToGuitarPro=send;
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProTempo']>>().mockResolvedValue({bpm:74,unit:2,linear:false,visible:true,hasPrefix:true});
+  bridge.readGuitarProTempo=read;
+  if(includesEnd){
+    const workspace=screen.getByRole('region',{name:'Score workspace'});
+    for(let beat=0;beat<4;beat++)fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  }
+  click('Copy to Guitar Pro for Special Paste…');
+  const dialog=within(screen.getByRole('dialog',{name:'Copy to Guitar Pro for Special Paste'}));
+  fireEvent.click(dialog.getByRole('checkbox',{name:'Source tempo'}));
+  fireEvent.click(dialog.getByRole('button',{name:'Copy'}));
+  await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+  expect(read).toHaveBeenCalledOnce();
+  const staged=importer.ScoreLoader.loadScoreFromBytes(send.mock.calls[0][0],new Settings());
+  const events=staged.masterBars.map(bar=>bar.tempoAutomations.map(event=>[event.ratioPosition,event.value,event.isLinear]));
+  const midpoint=expect.closeTo(Math.sqrt((96**2+176**2)/2),9);
+  const opening=[[0,74,false],[1/(128*1920),midpoint,true]];
+  if(includesEnd)expect(events).toEqual([opening,[[0,176,false],[1,74,false]]]);
+  else{
+    const lastTick=1-1/1920;
+    expect(events).toEqual([[...opening,[lastTick,expect.closeTo(Math.sqrt(176**2-(176**2-96**2)/3840),9),false],[1,74,false]]]);
+    expect(staged.masterBars[0].tempoAutomations[2].isVisible).toBe(false);
+  }
+  expect(staged.masterBars[0].tempoAutomations[0].isVisible).toBe(false);
+});
+
+it('pastes two Guitar Pro voices in one edit and explicitly copies the same two voices from the staff',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const destination=readFileSync('src/interchange/fixtures/gp8-clipboard-boundary.gp');
+  const base={kind:'file' as const,filename:'Boundary.gp',bytesBase64:destination.toString('base64'),sha256:createHash('sha256').update(destination).digest('hex')};
+  const c=await setup({...blankProject(),base}),bridge=documentBridges.get(c.getState().documentId)!;
+  const send=vi.fn<NonNullable<NativeBridge['copyToGuitarPro']>>().mockResolvedValue(71);
+  bridge.copyToGuitarPro=send;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(70);
+  bridge.readGuitarProPhrase=vi.fn().mockResolvedValue(new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-two-voice-phrase.gp')));
+  const prefs=openPreferences();
+  fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  const notes=(score:model.Score)=>score.tracks[0].staves[0].bars[0].voices.slice(0,2).map(v=>
+    v.beats.filter(b=>b.notes.length).map(b=>[b.playbackStart,b.playbackDuration,b.notes.map(n=>n.realValue)]));
+  const upper=[[0,960,[64]],[960,960,[66]]],lower=[[0,1920,[40]]];
+  const exported=importer.ScoreLoader.loadScoreFromBytes(exportGp(c.getState().score),new Settings());
+  expect(notes(exported)).toEqual([[...upper,...[83,84,85,86].map((pitch,i)=>[1920+480*i,480,[pitch]])],lower]);
+  fireEvent.keyDown(workspace,{key:'Home'});
+  fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  const scope=inProperties(()=>screen.getByRole('combobox',{name:/^Selection scope/}));
+  fireEvent.change(scope.found,{target:{value:'staff'}});
+  fireEvent.click(screen.getByRole('button',{name:'Apply selection scope'}));scope.done();
+  click('Copy to Guitar Pro');await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+  const [bytes,count,allTracks]=send.mock.calls[0];
+  expect([count,allTracks]).toEqual([2,false]);
+  expect(notes(importer.ScoreLoader.loadScoreFromBytes(bytes,new Settings()))).toEqual([upper,lower]);
+  expect(c.getState().snapshot.project.edits).toHaveLength(1);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(0));
+  expect(notes(c.getState().score)).toEqual(notes(importer.ScoreLoader.loadScoreFromBytes(destination,new Settings())));
+});
+
+it('pastes two Guitar Pro voices into a fresh score and removes the added voice on Undo',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  const voiceCounts=()=>c.getState().score.tracks[0].staves[0].bars.map(bar=>bar.voices.length);
+  const original=voiceCounts();
+  expect(original.every(count=>count===1)).toBe(true);
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(72);
+  bridge.readGuitarProPhrase=vi.fn().mockResolvedValue(new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-two-voice-phrase.gp')));
+  const prefs=openPreferences();
+  fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  const exported=importer.ScoreLoader.loadScoreFromBytes(exportGp(c.getState().score),new Settings());
+  const lines=exported.tracks[0].staves[0].bars[0].voices.slice(0,2).map(voice=>
+    voice.beats.flatMap(beat=>beat.notes.map(note=>[note.realValue,beat.playbackStart,beat.playbackDuration])));
+  expect(lines).toEqual([[[64,0,960],[66,960,960]],[[40,0,1920]]]);
+  expect(voiceCounts()).toEqual(original.map(()=>2));
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(0));
+  expect(voiceCounts()).toEqual(original);
+  click('Redo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  expect(voiceCounts()).toEqual(original.map(()=>2));
+});
+
+it('retries a refused Guitar Pro All-Track Paste against the destination layout and maps from track one',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const c=await setup({...blankProject(),edits:[{type:'addTrack',name:'Low guitar',program:25,tuning:[64,59,55,50,45,40]}]});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(51);
+  const read=vi.fn().mockResolvedValueOnce(new Uint8Array()).mockResolvedValueOnce(
+    new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-two-track.gp')));
+  bridge.readGuitarProPhrase=read;
+  click('Track 2: Low guitar');
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)?.type).toBe('pasteMusic'));
+  expect(read.mock.calls).toEqual([[51],[51,expect.any(Uint8Array)]]);
+  const edit=c.getState().snapshot.project.edits.at(-1)!;
+  if(edit.type!=='pasteMusic')throw new Error('Expected one paste edit.');
+  expect(edit.options.target.track).toBe(1);
+  expect(edit.options.destinations.map(d=>d.track)).toEqual([0,1]);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+});
+
+it.for(['ordinary','special'])('finds the leading two tracks after a three-track Guitar Pro %s paste is refused',async(mode,{onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const tuning=[64,59,55,50,45,40],target={track:2,staff:0,bar:0,voice:0,beat:0};
+  const initial={...blankProject(),edits:[
+    {type:'addTrack' as const,name:'Second guitar',program:25,tuning},
+    {type:'addTrack' as const,name:'Original third track',program:25,tuning},
+    {type:'setNote' as const,target,string:6,fret:7},
+  ]};
+  const c=await setup(initial,undefined,{view:{target}}),bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(51);
+  const refused=new Uint8Array(),capture=new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-two-track.gp'));
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProPhrase']>>();
+  if(mode==='ordinary')read.mockResolvedValueOnce(refused);
+  read.mockResolvedValueOnce(refused).mockResolvedValueOnce(capture);
+  bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  if(mode==='ordinary')fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  else{
+    click('Guitar Pro Special Paste…');
+    const dialog=within(screen.getByRole('dialog',{name:'Guitar Pro Special Paste'}));
+    fireEvent.click(dialog.getByRole('checkbox',{name:'Sections'}));
+    fireEvent.click(dialog.getByRole('button',{name:'Paste'}));
+  }
+  await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)?.type).toBe('pasteMusic'));
+  const attemptedTemplates=read.mock.calls.flatMap(([,bytes])=>bytes?[importer.ScoreLoader.loadScoreFromBytes(bytes,new Settings()).tracks.length]:[]);
+  expect(attemptedTemplates).toEqual([3,2]);
+  const edit=c.getState().snapshot.project.edits.at(-1)!;
+  if(edit.type!=='pasteMusic')throw new Error('Expected one paste edit.');
+  expect(edit.options.destinations.map(destination=>destination.track)).toEqual([0,1]);
+  expect(edit.options.filters.sections).toBe(true);
+  const notes=(track:number,bar:number)=>c.getState().score.tracks[track].staves[0].bars[bar].voices[0].beats.flatMap(beat=>beat.notes.map(note=>note.realValue));
+  expect(notes(0,0)).toEqual([64,66,67,69]);
+  expect(notes(1,0)).toEqual([47,45,43,40]);
+  expect(notes(2,0)).toEqual([]);
+  expect(notes(2,1)).toEqual([71]);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(initial.edits.length));
+  expect(notes(2,0)).toEqual([71]);
+});
+
+it.for([
+  {name:'a steady destination tempo',recover:false,ramp:false},
+  {name:'a destination tempo ramp',recover:false,ramp:true},
+  {name:'a destination tempo ramp and saved source layout',recover:true,ramp:true},
+  {name:'a saved source chosen before capture',recover:false,ramp:true,chooseSource:true},
+])('restores the destination tempo after Guitar Pro Special Paste with $name',async({recover,ramp,chooseSource},{onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const project=blankProject();
+  if(project.base.kind!=='blank')throw new Error('Expected a blank score.');
+  project.base.tempo=173;
+  if(ramp)project.edits.push({type:'replaceTempoAutomations',points:[{bar:0,ratio:0,bpm:96,linear:true},{bar:2,ratio:0,bpm:176,linear:false}]});
+  const target={track:0,staff:0,bar:1,voice:0,beat:0};
+  const c=await setup({...project,edits:[...project.edits,{type:'addPercussionTrack',name:'Drum Kit',program:0}]},undefined,{view:{target}});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(52);
+  const capture=readFileSync('src/interchange/fixtures/gp8-clipboard-special-repeat.gp');
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProPhrase']>>().mockResolvedValue(capture);
+  bridge.readGuitarProPhrase=read;
+  if(recover)read.mockResolvedValueOnce(new Uint8Array()).mockResolvedValueOnce(new Uint8Array());
+  if(recover||chooseSource)bridge.chooseGuitarProSourceLayout=vi.fn().mockResolvedValue(capture);
+  const prefs=openPreferences();
+  fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));
+  if(recover)fireEvent.click(within(prefs).getByRole('checkbox',{name:'Paste includes chord diagrams'}));
+  closePreferences(prefs);
+  click('Guitar Pro Special Paste…');
+  const dialog=within(screen.getByRole('dialog',{name:'Guitar Pro Special Paste'}));
+  for(const option of dialog.getAllByRole('checkbox'))expect(option).not.toBeChecked();
+  const sourceAction='Paste with Guitar Pro Source Layout…';
+  expect(dialog.queryByRole('button',{name:sourceAction})).not.toBeInTheDocument();
+  fireEvent.click(dialog.getByRole('checkbox',{name:'Source tempo'}));
+  fireEvent.click(dialog.getByRole('button',{name:chooseSource?sourceAction:'Paste'}));
+  if(recover){
+    const alert=await screen.findByRole('alert');
+    fireEvent.click(within(alert.closest('.error')!).getByRole('button',{name:'Paste with Guitar Pro Source Layout…'}));
+  }
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(project.edits.length+2));
+  if(chooseSource)expect(bridge.chooseGuitarProSourceLayout).toHaveBeenCalledOnce();
+  expect(read.mock.calls).toEqual(Array(recover?3:1).fill([52,expect.any(Uint8Array),{trackAutomations:false,masterAutomations:true,sections:false,diagrams:!recover}]));
+  const measures=()=>c.getState().score.masterBars;
+  const prefix=ramp?[96,expect.closeTo(Math.sqrt(96**2+(176**2-96**2)*(1-1/1920)/2),9)]:[173];
+  const resumed=ramp?expect.closeTo(Math.sqrt((96**2+176**2)/2),9):173;
+  expect(measures().slice(0,5).map(bar=>bar.tempoAutomations.map(tempo=>tempo.value))).toEqual([prefix,[96],[144],[],[resumed]]);
+  if(ramp)expect(measures()[0].tempoAutomations[1]).toMatchObject({ratioPosition:1-1/1920,isLinear:false,isVisible:false});
+  expect(measures()[4].tempoAutomations[0].isLinear).toBe(ramp);
+  const saved=buildScore(JSON.parse(JSON.stringify(c.getState().snapshot.project)));
+  expect(saved.masterBars[4].tempoAutomations[0]).toMatchObject({value:resumed,isLinear:ramp});
+  expect(saved.masterBars[0].tempoAutomations.map(tempo=>tempo.value)).toEqual(prefix);
+  expect(measures().every(bar=>!bar.section)).toBe(true);
+  click('Undo');await waitFor(()=>expect(measures()).toHaveLength(4));
+});
+
+it.for([
+  {changed:false,refusal:'Windows could not switch to Guitar Pro.'},
+  {changed:false,refusal:'Bring TabPlayer to the foreground and try again.'},
+  {changed:true,refusal:'TabPlayer lost focus.'},
+])('recovers a saved-source paste after "$refusal" (changed clipboard: $changed)',async({changed,refusal},{onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  const capture=new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-guitar-bass-subset.gp'));
+  const sequence=vi.fn().mockResolvedValue(52),pick=vi.fn().mockResolvedValue(capture);
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProPhrase']>>()
+    .mockRejectedValueOnce(refusal).mockResolvedValue(capture);
+  bridge.guitarProCopySequence=sequence;bridge.chooseGuitarProSourceLayout=pick;bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  click('Paste with Guitar Pro Source Layout…');
+  expect(await screen.findByText('TabPlayer could not switch to Guitar Pro.')).toBeInTheDocument();
+  expect(c.getState().snapshot.project.edits).toHaveLength(0);
+  if(changed)sequence.mockResolvedValue(53);
+  fireEvent.click(screen.getByRole('button',{name:'Retry Paste'}));
+  if(changed){
+    expect(await screen.findByText(/Guitar Pro clipboard changed/)).toBeInTheDocument();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(c.getState().snapshot.project.edits).toHaveLength(0);
+  }else{
+    await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(read.mock.calls[1]).toEqual(read.mock.calls[0]);
+    expect(c.getState().score.tracks.map(track=>track.staves[0].bars[0].voices[0].beats.map(beat=>beat.notes[0]?.realValue)))
+      .toEqual([[64,66,67,69],[47,45,43,40]]);
+  }
+  expect(pick).toHaveBeenCalledOnce();
+});
+
+it('pastes Guitar Pro All-Track music using a chosen source layout and removes the added bass on Undo',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  const capture=new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-guitar-bass-subset.gp'));
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(52);
+  bridge.chooseGuitarProSourceLayout=vi.fn().mockResolvedValue(new Uint8Array());
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProPhrase']>>()
+    .mockResolvedValueOnce(new Uint8Array()).mockResolvedValue(capture);
+  bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  const command='Paste with Guitar Pro Source Layout…';
+  click(command);await waitFor(()=>expect(bridge.chooseGuitarProSourceLayout).toHaveBeenCalledOnce());
+  expect(read).not.toHaveBeenCalled();expect(c.getState().snapshot.project.edits).toHaveLength(0);
+  vi.mocked(bridge.chooseGuitarProSourceLayout).mockResolvedValue(capture);
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  const alert=await screen.findByRole('alert');
+  expect(bridge.chooseGuitarProSourceLayout).toHaveBeenCalledOnce();
+  expect(c.getState().snapshot.project.edits).toHaveLength(0);
+  fireEvent.click(within(alert.closest('.error')!).getByRole('button',{name:command}));
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  expect(read).toHaveBeenCalledWith(52,expect.any(Uint8Array));
+  const markers=importer.ScoreLoader.loadScoreFromBytes(read.mock.calls[1][1]!,new Settings());
+  expect(markers.masterBars).toHaveLength(1);
+  expect(markers.tracks.map(track=>track.staves[0].tuning.length)).toEqual([6,4]);
+  const tracks=()=>c.getState().score.tracks;
+  expect(tracks().map(track=>track.staves[0].bars[0].voices[0].beats.map(beat=>beat.notes[0]?.realValue)))
+    .toEqual([[64,66,67,69],[47,45,43,40]]);
+  expect(tracks()[1].staves[0].tuning).toEqual([43,38,33,28]);
+  expect(tracks()[1].playbackInfo.program).toBe(33);
+  expect(c.getState().score.masterBars).toHaveLength(5);
+  click('Undo');await waitFor(()=>expect(tracks()).toHaveLength(1));
+  expect(c.getState().score.masterBars).toHaveLength(4);
+  click('Redo');await waitFor(()=>expect(tracks()).toHaveLength(2));
+});
+
+it('pastes directions from the chosen Guitar Pro source and restores the original score on Undo',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const project={...blankProject(),edits:[{type:'setNote',target:{track:0,staff:0,bar:0,voice:0,beat:0},string:6,fret:5}] as EditCommand[]};
+  const c=await setup(project),bridge=documentBridges.get(c.getState().documentId)!;
+  const path='src/interchange/fixtures/gp8-clipboard-directions-';
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(52);
+  bridge.chooseGuitarProSourceLayout=vi.fn().mockResolvedValue(new Uint8Array(readFileSync(`${path}source.gp`)));
+  bridge.readGuitarProPhrase=vi.fn().mockResolvedValue(new Uint8Array(readFileSync(`${path}native-special.gp`)));
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  const marks=()=>c.getState().score.masterBars.map(bar=>[...bar.directions??[]]);
+  const initial=marks();
+  click('Paste with Guitar Pro Source Layout…');
+  await waitFor(()=>expect(marks()).toEqual([[],[model.Direction.TargetFine],[],[model.Direction.JumpDaCapoAlFine],[],[],...initial]));
+  expect(c.getState().score.tracks[0].staves[0].bars[6].voices[0].beats[0].notes[0].fret).toBe(5);
+  click('Undo');await waitFor(()=>expect(marks()).toEqual(initial));
+  expect(c.getState().score.tracks[0].staves[0].bars[0].voices[0].beats[0].notes[0].fret).toBe(5);
+});
+
+it.for([
+  {name:'five strings',tuning:[43,38,33,28,23]},
+  {name:'drop D tuning',tuning:[43,38,33,26]},
+  {name:'a capo at fret two',tuning:[43,38,33,28],capo:2},
+  {name:'a partial capo on string three',tuning:[43,38,33,28],partial:{fret:1,strings:[3]}},
+  {name:'a written octave transposition',tuning:[43,38,33,28],displayTransposition:-12},
+])('preserves a source layout with $name beside an existing four-string standard bass',async({tuning,capo=0,partial=null,displayTransposition=0},{onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const bass={type:'addTrack' as const,name:'Four-string bass',program:33,tuning:[43,38,33,28]};
+  const target={track:1,staff:0,bar:1,voice:0,beat:0};
+  const c=await setup({...blankProject(),edits:[bass,{type:'setNote',target,string:1,fret:0}]},undefined,{view:{target}});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  const settings=new Settings();
+  const capture=importer.ScoreLoader.loadScoreFromBytes(readFileSync('src/interchange/fixtures/gp8-clipboard-guitar-bass-subset.gp'),settings);
+  const staff=capture.tracks[1].staves[0];
+  if(tuning.length===5)for(const voice of staff.bars[0].voices)for(const beat of voice.beats)for(const note of beat.notes)note.string++;
+  staff.stringTuning.tunings=tuning;
+  staff.capo=capo;
+  staff.displayTranspositionPitch=displayTransposition;
+  const placements=(track:model.Track,bar:number)=>track.staves[0].bars[bar].voices[0].beats.flatMap(beat=>beat.notes.map(note=>[note.realValue,note.string,note.fret]));
+  const sourceNotes=placements(staff.track,0);
+  const bytes=new exporter.Gp7Exporter().export(capture,settings);
+  setPartialCapo(staff,partial);
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(52);
+  bridge.chooseGuitarProSourceLayout=vi.fn().mockResolvedValue(partial?exportGpInterchange(capture,settings):bytes);
+  bridge.readGuitarProPhrase=vi.fn().mockResolvedValue(bytes);
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  click('Paste with Guitar Pro Source Layout…');
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(3));
+  const tracks=()=>c.getState().score.tracks;
+  const notes=(track:number,bar:number)=>tracks()[track].staves[0].bars[bar].voices[0].beats.flatMap(beat=>beat.notes.map(note=>note.realValue));
+  expect(tracks().map(t=>t.staves[0].tuning)).toEqual([[64,59,55,50,45,40],[43,38,33,28],tuning]);
+  expect(tracks().map(t=>t.staves[0].capo)).toEqual([0,0,capo]);
+  expect(tracks().map(t=>t.staves[0].displayTranspositionPitch)).toEqual([0,0,displayTransposition]);
+  expect(tracks().map(t=>getPartialCapo(t.staves[0]))).toEqual([null,null,partial]);
+  expect(notes(0,0)).toEqual([]);expect(notes(0,1)).toEqual([64,66,67,69]);
+  expect(notes(1,1)).toEqual([]);expect(notes(1,2)).toEqual([28]);
+  expect(placements(tracks()[2],1)).toEqual(sourceNotes.map(([pitch,string,fret])=>[pitch,string,partial?.strings.includes(string)?fret-partial.fret:fret]));
+  click('Undo');await waitFor(()=>expect(tracks()).toHaveLength(2));
+  expect(notes(1,1)).toEqual([28]);
+});
+
+it('keeps the Guitar Pro recovery action after cancellation and refuses to use a different copy',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  const sequence=vi.fn().mockResolvedValue(52);
+  bridge.guitarProCopySequence=sequence;
+  bridge.chooseGuitarProSourceLayout=vi.fn().mockResolvedValue(new Uint8Array());
+  bridge.readGuitarProPhrase=vi.fn().mockResolvedValue(new Uint8Array());
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  const recovery=()=>within(screen.getByRole('alert').closest('.error')!).getByRole('button',{name:'Paste with Guitar Pro Source Layout…'});
+  await waitFor(()=>expect(recovery()).toBeEnabled());
+  fireEvent.click(recovery());
+  await waitFor(()=>expect(bridge.chooseGuitarProSourceLayout).toHaveBeenCalledOnce());
+  await waitFor(()=>expect(recovery()).toBeEnabled());
+  sequence.mockResolvedValue(53);
+  fireEvent.click(recovery());
+  await waitFor(()=>expect(screen.getByRole('alert')).toHaveTextContent(/Guitar Pro clipboard changed/));
+  expect(bridge.chooseGuitarProSourceLayout).toHaveBeenCalledOnce();
+  expect(bridge.readGuitarProPhrase).toHaveBeenCalledOnce();
+  expect(c.getState().snapshot.project.edits).toHaveLength(0);
+});
+
+it.for(['ordinary','special'])('retries Guitar Pro %s paste on explicitly shown tracks after the full score is refused',async(mode,{onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const auxiliary:EditCommand={type:'addTrack',name:'Auxiliary',program:25,tuning:[64,59,55,50,45,40]};
+  const bass:EditCommand={type:'addTrack',name:'Bass',program:33,tuning:[43,38,33,28]};
+  const original={...blankProject(),edits:[auxiliary,bass,
+    {type:'setNote' as const,target:{track:1,staff:0,bar:0,voice:0,beat:0},string:6,fret:9}]};
+  const c=await setup(original,undefined,{view:{trackView:{kind:'custom',trackIds:['base/0',`added/1/${JSON.stringify(bass)}`]}}});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(53);
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProPhrase']>>();
+  if(mode==='ordinary')read.mockResolvedValueOnce(new Uint8Array());
+  read.mockResolvedValueOnce(new Uint8Array())
+    .mockResolvedValueOnce(new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-guitar-bass-subset.gp')));
+  bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  if(mode==='ordinary')fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  else{
+    click('Guitar Pro Special Paste…');
+    const dialog=within(screen.getByRole('dialog',{name:'Guitar Pro Special Paste'}));
+    fireEvent.click(dialog.getByRole('checkbox',{name:'Sections'}));
+    fireEvent.click(dialog.getByRole('button',{name:'Paste'}));
+  }
+  await waitFor(()=>expect(read).toHaveBeenCalledTimes(mode==='ordinary'?3:2));
+  const attempts=read.mock.calls.slice(mode==='ordinary'?1:0);
+  const markers=attempts.map(([,bytes])=>importer.ScoreLoader.loadScoreFromBytes(bytes!,new Settings()).tracks.map(track=>track.playbackInfo.program));
+  expect(markers).toEqual([[25,25,33],[25,33]]);
+  if(mode==='special')expect(attempts.map(([, ,filters])=>filters)).toEqual(Array(2).fill({trackAutomations:false,masterAutomations:false,sections:true,diagrams:true}));
+  await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)?.type).toBe('pasteMusic'));
+  const edit=c.getState().snapshot.project.edits.at(-1)!;
+  if(edit.type!=='pasteMusic')throw new Error('Expected one paste edit.');
+  expect(edit.options.destinations.map(d=>[d.sourceTrack,d.track])).toEqual([[0,0],[1,2]]);
+  if(mode==='special')expect(edit.options.filters).toMatchObject({trackAutomations:false,masterAutomations:false,sections:true});
+  const tracks=()=>c.getState().score.tracks;
+  const notes=(track:number,bar:number)=>tracks()[track].staves[0].bars[bar].voices[0].beats.flatMap(beat=>beat.notes.map(note=>note.realValue));
+  expect(notes(0,0)).toEqual([64,66,67,69]);
+  expect(notes(1,0)).toEqual([]);expect(notes(1,1)).toEqual([73]);
+  expect(notes(2,0)).toEqual([47,45,43,40]);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(original.edits.length));
+  expect(notes(1,0)).toEqual([73]);
+});
+
+it('does not use the fallback display track for Guitar Pro Paste after the chosen track is deleted',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const auxiliary:EditCommand={type:'addTrack',name:'Auxiliary',program:25,tuning:[64,59,55,50,45,40]};
+  const c=await setup({...blankProject(),edits:[
+    {type:'addPitchedTrack',name:'Piano',program:0},
+    {type:'addStaff',track:1,settings:{tuning:[],capo:0,transposition:0,displayTransposition:0,clef:0,showTab:false,showNotation:true}},
+    auxiliary,
+  ]},undefined,{view:{
+    target:{track:1,staff:0,bar:0,voice:0,beat:0},
+    trackView:{kind:'custom',trackIds:[`added/2/${JSON.stringify(auxiliary)}`]},
+  }});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(54);
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProPhrase']>>().mockResolvedValue(new Uint8Array());
+  bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  await act(()=>c.edit({type:'removeTrack',track:2}));
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  expect(await screen.findByRole('alert')).toHaveTextContent('Guitar Pro refused All-Track Paste');
+  const attemptedTracks=read.mock.calls.slice(1).map(([,bytes])=>
+    importer.ScoreLoader.loadScoreFromBytes(bytes!,new Settings()).tracks.map(track=>track.staves.length));
+  expect(attemptedTracks).toEqual([[1,2],[1]]);
+  expect(c.getState().snapshot.project.edits).toHaveLength(4);
+});
+
+it('retries All-Track Paste for a single piano track with two staves',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const c=await setup({...blankProject(),edits:[
+    {type:'addPitchedTrack',name:'Piano',program:0},
+    {type:'removeTrack',track:0},
+    {type:'addStaff',track:0,settings:{tuning:[],capo:0,transposition:0,displayTransposition:0,clef:0,showTab:false,showNotation:true}},
+  ]});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(81);
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProPhrase']>>().mockResolvedValueOnce(new Uint8Array()).mockResolvedValueOnce(
+    new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-grand-staff.gp')));
+  bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(4));
+  expect(read.mock.calls).toEqual([[81,expect.any(Uint8Array)],[81,expect.any(Uint8Array)]]);
+  expect(read.mock.calls.map(([,template])=>importer.ScoreLoader.loadScoreFromBytes(template!,new Settings()).tracks[0].staves.length)).toEqual([1,2]);
+  const score=importer.ScoreLoader.loadScoreFromBytes(exportGp(c.getState().score),new Settings());
+  expect(score.tracks).toHaveLength(1);
+  expect(score.tracks[0].staves.map(staff=>staff.bars[0].voices[0].beats.map(beat=>
+    [beat.playbackDuration,...beat.notes.map(note=>note.realValue)]))).toEqual(
+    [[72,71,69,67],[48,50,52,53]].map(line=>line.map(pitch=>[960,pitch])));
+  const send=vi.fn().mockResolvedValue(82);bridge.copyToGuitarPro=send;
+  click('Select bar');click('Copy to Guitar Pro');
+  await waitFor(()=>expect(send).toHaveBeenCalledWith(expect.any(Uint8Array),0,true));
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(3));
+});
+
+it('uses the opted-in Guitar Pro helper for ordinary Paste, including a trailing rest, as one undoable edit',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(19);
+  const read=vi.fn().mockResolvedValue(new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-pasted-rest.gp')));
+  bridge.readGuitarProPhrase=read;
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  const paste=()=>fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+  paste();expect(await screen.findByRole('alert')).toHaveTextContent('No music was pasted');expect(read).not.toHaveBeenCalled();
+  const prefs=openPreferences(),toggle=within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/});
+  expect(toggle).not.toBeChecked();fireEvent.click(toggle);closePreferences(prefs);
+  paste();await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  expect(read).toHaveBeenCalledWith(19);
+  const edit=c.getState().snapshot.project.edits[0];
+  if(edit.type!=='pasteMusic')throw new Error('Expected a paste edit.');
+  const beats=scoreFromMusicClip(edit.clip).tracks[0].staves[0].bars[0].voices[0].beats;
+  expect(beats.map(b=>[b.playbackDuration,b.notes.map(n=>n.realValue)])).toEqual([[480,[66]],[960,[69]],[480,[]]]);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(0));
+  read.mockResolvedValue(new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-boundary.gp')));
+  paste();expect(await screen.findByRole('alert')).toHaveTextContent('did not insert a phrase');
+  expect(c.getState().snapshot.project.edits).toHaveLength(0);
+  read.mockRejectedValueOnce(new Error('The clipboard changed.'));
+  paste();expect(await screen.findByRole('alert')).toHaveTextContent('The clipboard changed.');
+  expect(c.getState().snapshot.project.edits).toHaveLength(0);
+});
+
+it('distinguishes a plain Guitar Pro All-Track Copy with a second temporary capture',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  const originalBars=c.getState().score.masterBars.length;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(83);
+  const fixture='src/interchange/fixtures/gp8-clipboard-one-track-plain';
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProPhrase']>>()
+    .mockResolvedValueOnce(readFileSync(`${fixture}.gp`)).mockResolvedValueOnce(readFileSync(`${fixture}-probe.gp`));
+  bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  expect(read.mock.calls).toEqual([[83],[83,expect.any(Uint8Array)]]);
+  const [bar]=c.getState().score.tracks[0].staves[0].bars;
+  expect(bar.keySignature).toBe(0);
+  expect(bar.voices[0].beats.map(beat=>[beat.playbackDuration,beat.notes[0]?.realValue])).toEqual([64,66,67,69].map(pitch=>[960,pitch]));
+  expect(c.getState().score.masterBars).toHaveLength(originalBars+1);
+  click('Undo');await waitFor(()=>expect(c.getState().score.masterBars).toHaveLength(originalBars));
+  read.mockResolvedValueOnce(readFileSync(`${fixture}.gp`)).mockRejectedValueOnce(new Error('The clipboard changed.'));
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  expect(await screen.findByRole('alert')).toHaveTextContent('The clipboard changed.');
+  expect(c.getState().snapshot.project.edits).toHaveLength(0);
+});
+
+it('pastes a one-track Guitar Pro All-Track Copy on the first track with the second track selected',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const first={track:0,staff:0,bar:0,voice:0,beat:0},second={...first,track:1};
+  const c=await setup({...blankProject(),edits:[
+    {type:'addTrack',name:'Second guitar',program:25,tuning:[64,59,55,50,45,40]},
+    {type:'setNote',target:first,string:6,fret:10},
+    {type:'setNote',target:second,string:1,fret:3},
+  ]},undefined,{view:{target:second}});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(89);
+  const capture='src/interchange/fixtures/gp8-clipboard-one-track-';
+  const read=vi.fn<NonNullable<NativeBridge['readGuitarProPhrase']>>()
+    .mockResolvedValueOnce(readFileSync(`${capture}key.gp`))
+    .mockResolvedValueOnce(readFileSync(`${capture}first-destination.gp`));
+  bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  const paste=()=>fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  const notes=(track:number,bar:number)=>c.getState().score.tracks[track].staves[0].bars[bar].voices[0].beats.flatMap(beat=>beat.notes.map(note=>note.realValue));
+  paste();await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(4));
+  const edit=c.getState().snapshot.project.edits.at(-1)!;
+  if(edit.type!=='pasteMusic')throw new Error('Expected a paste edit.');
+  expect(edit.options.target.track).toBe(1);
+  expect(edit.options.destinations.map(destination=>destination.track)).toEqual([0]);
+  expect(read.mock.calls).toEqual([[89],[89,expect.any(Uint8Array)]]);
+  expect(notes(0,0)).toEqual([64,66,67,69]);expect(notes(1,0)).toEqual([]);
+  expect(notes(0,1)).toEqual([74]);expect(notes(1,1)).toEqual([43]);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(3));
+  expect(notes(0,0)).toEqual([74]);expect(notes(1,0)).toEqual([43]);
+  read.mockResolvedValueOnce(readFileSync(`${capture}key-ordinary.gp`));
+  paste();await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(4));
+  expect(notes(0,0)).toEqual([74]);expect(notes(1,0)).toEqual([64,66,67,69]);
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+it('matches the seven-string destination before pasting a Guitar Pro phrase with fixed fingerings',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const tuning=[64,59,55,50,45,40,35];
+  const c=await setup({...blankProject(),edits:[{type:'setStringCount',track:0,keep:'high',tuning}]}),bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(23);
+  const read=vi.fn(async(_sequence:number,template?:Uint8Array)=>{
+    expect(template).toBeDefined();
+    const staff=importer.ScoreLoader.loadScoreFromBytes(template!,new Settings()).tracks[0].staves[0];
+    expect(staff.tuning).toEqual(tuning);
+    return new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-seven-string.gp'));
+  });
+  bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  const staff=()=>c.getState().score.tracks[0].staves[0],voice=()=>staff().bars[0].voices[0];
+  const original=voice().beats.map(beat=>[beat.playbackDuration,beat.notes.length]);
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(read).toHaveBeenCalledWith(23,expect.any(Uint8Array)));
+  await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)?.type).toBe('pasteMusic'));
+  const phrase=voice().beats.slice(0,3);
+  expect(phrase.map(beat=>beat.playbackDuration)).toEqual([480,960,480]);
+  expect(phrase[0].notes.map(note=>[note.string,note.fret,note.realValue,note.isPalmMute]))
+    .toEqual([[1,0,35,true],[2,1,41,true],[3,2,47,true],[4,0,50,true],[5,1,56,true],[6,2,61,true],[7,0,64,true]]);
+  expect(phrase[1].notes.map(note=>[note.string,note.fret,note.realValue])).toEqual([[1,5,40]]);
+  expect(phrase[2].notes).toHaveLength(0);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  expect(voice().beats.map(beat=>[beat.playbackDuration,beat.notes.length])).toEqual(original);
+});
+
+it('matches an ordinary six-string capo before pasting a Guitar Pro phrase with a fixed fingering',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(inputKey));
+  const tuning=[64,59,55,50,45,40];
+  const c=await setup({...blankProject(),edits:[{type:'setStaffSettings',track:0,staff:0,
+    settings:{tuning,capo:2,transposition:0,displayTransposition:0,clef:0,showTab:true,showNotation:true}}]});
+  const bridge=documentBridges.get(c.getState().documentId)!;
+  bridge.guitarProCopySequence=vi.fn().mockResolvedValue(24);
+  const read=vi.fn(async(_sequence:number,template?:Uint8Array)=>{
+    if(!template)throw new Error('Expected a capoed scratch score.');
+    const staff=importer.ScoreLoader.loadScoreFromBytes(template,new Settings()).tracks[0].staves[0];
+    expect([staff.tuning,staff.capo]).toEqual([tuning,2]);
+    return new Uint8Array(readFileSync('src/interchange/fixtures/gp8-clipboard-capo-phrase.gp'));
+  });
+  bridge.readGuitarProPhrase=read;
+  const prefs=openPreferences();fireEvent.click(within(prefs).getByRole('checkbox',{name:/switch to Guitar Pro 8/}));closePreferences(prefs);
+  const staff=()=>c.getState().score.tracks[0].staves[0];
+  fireEvent.keyDown(screen.getByRole('region',{name:'Score workspace'}),{key:'v',ctrlKey:true});
+  await waitFor(()=>expect(read).toHaveBeenCalledWith(24,expect.any(Uint8Array)));
+  await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)?.type).toBe('pasteMusic'));
+  expect(staff().bars[0].voices[0].beats.slice(0,2).map(beat=>[beat.playbackDuration,
+    ...beat.notes.map(note=>[note.string,note.fret,note.realValue,note.isPalmMute])]))
+    .toEqual([[960,[6,0,66,false]],[480,[1,3,45,true]]]);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(1));
+  expect(staff().capo).toBe(2);
+  expect(staff().bars[0].voices[0].beats.flatMap(beat=>beat.notes)).toEqual([]);
+});
+
 it('routes music clipboard shortcuts while preserving text input shortcuts and practice independence',async()=>{
   const c=await setup();await typeFret(3);await waitFor(()=>expect(currentBeat(c).notes).toHaveLength(1));click('Select bar');
   const workspace=screen.getByRole('region',{name:'Score workspace'}),history=c.getState().snapshot.project.edits.length;
@@ -642,6 +1519,68 @@ it('selects editable music with keyboard shortcuts without changing history or t
   const selectedHistory=c.getState().snapshot.project.edits.length;click('New');await waitFor(()=>expect(activeController()).not.toBe(c));expect(testWorkspace.getState().documents).toHaveLength(2);
   expect(selectionSummary()).toBe('0 notes · 0 beats');expect(selectedHistory).toBe(history+1);
 });
+it('transposes a partial note in another selected voice and refuses a tie without an earlier attack',async()=>{
+  const upper={track:0,staff:0,bar:0,voice:0,beat:0},lower={...upper,voice:1};
+  const c=await setup({...blankProject(),edits:[
+    {type:'addVoice',track:0,staff:0},
+    {type:'setNote',target:upper,string:6,fret:0},
+    {type:'setDuration',target:lower,duration:2,dots:0},
+    {type:'setNote',target:lower,string:1,fret:0},
+  ]});
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  const pitches=()=>c.getState().score.tracks[0].staves[0].bars[0].voices.map(v=>v.beats[0].notes[0].realValue);
+  const before=c.getState().snapshot.project.edits.length;
+  expect(pitches()).toEqual([64,40]);
+  fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  fireEvent.keyDown(workspace,{key:'<',code:'Comma',altKey:true,shiftKey:true});
+  const scope=inProperties(()=>screen.getByRole('combobox',{name:/^Selection scope/}));
+  fireEvent.change(scope.found,{target:{value:'staff'}});
+  fireEvent.click(screen.getByRole('button',{name:'Apply selection scope'}));scope.done();
+  expect(selectionSummary()).toBe('2 notes · 2 beats');
+  const properties=openProperties('Selection');
+  fireEvent.click(properties.getByRole('button',{name:'Close'}));
+  fireEvent.keyDown(workspace,{key:'t',ctrlKey:true});
+  expect(await screen.findByRole('alert')).toHaveTextContent('Each selected note needs the same note');
+  expect(pitches()).toEqual([64,40]);
+  expect(c.getState().snapshot.project.edits).toHaveLength(before);
+  click('Up semitone');
+  await waitFor(()=>expect(pitches()).toEqual([65,41]));
+  expect(c.getState().snapshot.project.edits).toHaveLength(before+1);
+  expect(c.getState().snapshot.project.edits.at(-1)).toMatchObject({type:'transposeSelection',exactRange:true});
+  const lowerVoice=()=>c.getState().score.tracks[0].staves[0].bars[0].voices[1];
+  const shape=(voice:model.Voice)=>voice.beats.slice(0,2).map(beat=>[beat.playbackDuration,beat.notes[0].realValue]);
+  expect(shape(lowerVoice())).toEqual([[960,41],[960,40]]);
+  const replayed=buildScore(JSON.parse(JSON.stringify(c.getState().snapshot.project)));
+  expect(shape(replayed.tracks[0].staves[0].bars[0].voices[1])).toEqual(shape(lowerVoice()));
+  click('Undo');await waitFor(()=>expect(pitches()).toEqual([64,40]));
+  expect(lowerVoice().beats[0].playbackDuration).toBe(1920);
+});
+it.each(['trill','tremolo'] as const)('transposes part of a held %s from Selection properties and replays the edit',async technique=>{
+  const upper={track:0,staff:0,voice:0,bar:0,beat:0},lower={...upper,voice:1};
+  const effect=technique==='trill'
+    ?{type:'setNoteTechniques' as const,target:lower,string:1,patch:{trill:{pitch:43,speed:16}}}
+    :{type:'setBeatTechniques' as const,target:lower,patch:{tremolo:{speed:16,style:0}}};
+  const c=await setup({...blankProject(),edits:[
+    {type:'addVoice',track:0,staff:0},{type:'setNote',target:upper,string:6,fret:0},
+    {type:'setDuration',target:lower,duration:2,dots:0},{type:'setNote',target:lower,string:1,fret:1},effect,
+  ]});
+  const history=c.getState().snapshot.project.edits.length,workspace=screen.getByRole('region',{name:'Score workspace'});
+  fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  fireEvent.keyDown(workspace,{key:'<',code:'Comma',altKey:true,shiftKey:true});
+  const scope=inProperties(()=>screen.getByRole('combobox',{name:/^Selection scope/}));
+  fireEvent.change(scope.found,{target:{value:'staff'}});
+  fireEvent.click(screen.getByRole('button',{name:'Apply selection scope'}));scope.done();
+  const shape=(score:model.Score)=>score.tracks[0].staves[0].bars[0].voices[1].beats.filter(beat=>beat.notes.length)
+    .map(beat=>[beat.playbackDuration,beat.notes[0].realValue,technique==='trill'?beat.notes[0].trillValue:beat.tremoloPicking?.getDurationAsTicks(beat.duration)]);
+  const original=shape(c.getState().score);
+  click('Up semitone');
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(history+1));
+  expect(c.getState().snapshot.project.edits.at(-1)).toMatchObject({type:'transposeSelection',exactRange:true});
+  const expected=technique==='trill'?[[960,42,44],[960,41,43]]:[[960,42,240],[960,41,240]];
+  expect(shape(c.getState().score)).toEqual(expected);
+  expect(shape(buildScore(JSON.parse(JSON.stringify(c.getState().snapshot.project))))).toEqual(expected);
+  click('Undo');await waitFor(()=>expect(shape(c.getState().score)).toEqual(original));
+});
 it('Alt+Shift+period and comma move the range end by the entry duration and never past its start',async()=>{
   const c=await setup();await typeFret(5);await waitFor(()=>expect(currentBeat(c).notes[0]?.fret).toBe(5));
   const history=c.getState().snapshot.project.edits.length,workspace=screen.getByRole('region',{name:'Score workspace'}),move=(code:'Comma'|'Period')=>fireEvent.keyDown(workspace,{key:code==='Comma'?'<':'>',code,altKey:true,shiftKey:true});
@@ -658,6 +1597,91 @@ const wordsProject=(words:boolean):Project=>({...blankProject(),edits:[
   {type:'deleteBeat',target:{track:0,staff:0,bar:0,voice:0,beat:3}},{type:'setDuration',target:{track:0,staff:0,bar:0,voice:0,beat:2},duration:2,dots:0},
   ...[0,1,2].map(beat=>({type:'setNote' as const,target:{track:0,staff:0,bar:0,voice:0,beat},string:3,fret:beat+1})),
   ...(words?[{type:'setTrackLyrics' as const,track:0,visible:true,lines:[{startBar:0,text:'one two three'}]}]:[])]});
+it.each(['Tie to earlier pitch','Move to lower string','Re-finger selection'] as const)('applies %s only to the selected prefix, with one Undo',async action=>{
+  const target={track:0,staff:0,bar:0,voice:0,beat:0};
+  const refinger=action==='Re-finger selection';
+  const c=await setup({...blankProject(),edits:[{type:'deleteBeat',target:{...target,beat:3}},
+    {type:'setDuration',target:{...target,beat:1},duration:2,dots:0},
+    ...[0,1,2].map(beat=>({type:'setNote' as const,target:{...target,beat},string:refinger&&beat===1?5:6,fret:refinger&&beat===1?7:beat+1}))]});
+  const workspace=screen.getByRole('region',{name:'Score workspace'});
+  const history=c.getState().snapshot.project.edits,voice=()=>c.getState().score.tracks[0].staves[0].bars[0].voices[0];
+  const pitches=voice().beats.map(beat=>beat.notes[0].realValue);
+  fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  for(let i=0;i<2;i++)fireEvent.keyDown(workspace,{key:'<',code:'Comma',altKey:true,shiftKey:true});
+  fireEvent.keyDown(workspace,{key:'.',code:'Period',altKey:true});
+  expect(document.querySelector('.statusbar')?.textContent).toContain('from measure 1, beat 2 to measure 1, beat 3');
+  const tied=action==='Tie to earlier pitch';
+  if(tied)fireEvent.keyDown(workspace,{key:'t',code:'KeyT',ctrlKey:true});
+  else{
+    const properties=openProperties('Selection');
+    if(refinger)fireEvent.change(properties.getByRole('spinbutton',{name:'Maximum fret'}),{target:{value:'5'}});
+    fireEvent.click(properties.getByRole('button',{name:action}));
+    fireEvent.click(properties.getByRole('button',{name:'Close'}));
+  }
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(history.length+1));
+  expect(c.getState().snapshot.project.edits.at(-1)).toMatchObject({type:tied?'tieSelectionToEarlierPitch':refinger?'refingerSelection':'moveSelectionStrings',exactRange:true,
+    selection:{range:{start:{bar:0,tick:960},end:{bar:0,tick:1920}}}});
+  expect(voice().beats.map(beat=>[beat.playbackDuration,beat.notes[0].realValue,beat.notes[0].string,beat.notes[0].isTieDestination]))
+    .toEqual([[960,pitches[0],6,false],[960,tied?pitches[0]:pitches[1],tied||refinger?6:5,tied],[960,pitches[1],refinger?5:6,false],[960,pitches[2],6,false]]);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toEqual(history));
+  expect(voice().beats.map(beat=>beat.playbackDuration)).toEqual([960,1920,960]);
+});
+it.each([['Enable palm mute','palmMute','isPalmMute'],['Enable let ring','letRing','isLetRing']] as const)('applies %s to a held note only inside the written selection',async(action,kind,field)=>{
+  const c=await setup(wordsProject(true)),workspace=screen.getByRole('region',{name:'Score workspace'});
+  const voice=()=>c.getState().score.tracks[0].staves[0].bars[0].voices[0],history=c.getState().snapshot.project.edits;
+  fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  for(let i=0;i<2;i++)fireEvent.keyDown(workspace,{key:'>',code:'Period',altKey:true,shiftKey:true});
+  for(let i=0;i<3;i++)fireEvent.keyDown(workspace,{key:'.',code:'Period',altKey:true});
+  const properties=openProperties('Selection'),strings=properties.getByRole('group',{name:'Sustain strings'});
+  for(const string of [1,2,4,5,6])fireEvent.click(within(strings).getByRole('checkbox',{name:`String ${string}`}));
+  fireEvent.click(properties.getByRole('button',{name:action}));
+  fireEvent.click(properties.getByRole('button',{name:'Close'}));
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(history.length+1));
+  expect(c.getState().snapshot.project.edits.at(-1)).toMatchObject({type:'setSelectionSustain',strings:[3],kind,enabled:true,exactRange:true,
+    selection:{range:{start:{bar:0,tick:2880},end:{bar:1,tick:0}}}});
+  expect(voice().beats.map(beat=>[beat.playbackDuration,beat.notes[0][field]])).toEqual([[960,false],[960,false],[960,false],[960,true]]);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toEqual(history));
+  expect(voice().beats.map(beat=>[beat.playbackDuration,beat.notes[0][field]])).toEqual([[960,false],[960,false],[1920,false]]);
+});
+it('patterns attacks from Properties when the selection ends inside a note, with one Undo',async()=>{
+  const c=await setup(wordsProject(true)),workspace=screen.getByRole('region',{name:'Score workspace'});
+  const voice=()=>c.getState().score.tracks[0].staves[0].bars[0].voices[0],history=c.getState().snapshot.project.edits;
+  const shape=()=>voice().beats.map(beat=>[beat.playbackDuration,beat.notes[0].realValue]);
+  const original=shape();
+  fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  fireEvent.keyDown(workspace,{key:'>',code:'Period',altKey:true,shiftKey:true});
+  fireEvent.keyDown(workspace,{key:'.',code:'Period',altKey:true});
+  const properties=openProperties('Selection');
+  fireEvent.click(properties.getByRole('button',{name:'Apply stroke pattern'}));
+  fireEvent.click(properties.getByRole('button',{name:'Close'}));
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(history.length+1));
+  expect(c.getState().snapshot.project.edits.at(-1)).toMatchObject({type:'setSelectionStrokes',technique:'pick',pattern:['down','up'],
+    selection:{range:{start:{bar:0,tick:960},end:{bar:0,tick:2880}}}});
+  expect(voice().beats.map(beat=>beat.pickStroke)).toEqual([model.PickStroke.None,model.PickStroke.Down,model.PickStroke.Up]);
+  expect(shape()).toEqual(original);
+  click('Undo');await waitFor(()=>expect(c.getState().snapshot.project.edits).toEqual(history));
+  expect(voice().beats.every(beat=>beat.pickStroke===model.PickStroke.None)).toBe(true);
+  expect(shape()).toEqual(original);
+});
+it.each(['shortcut','Properties'] as const)('unties inside a held note from the %s, preserving its pitch and one-step Undo',async control=>{
+  const c=await setup(wordsProject(true)),workspace=screen.getByRole('region',{name:'Score workspace'});
+  const voice=()=>c.getState().score.tracks[0].staves[0].bars[0].voices[0];
+  const pitches=voice().beats.map(beat=>beat.notes[0].realValue),history=c.getState().snapshot.project.edits;
+  fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  for(let i=0;i<2;i++)fireEvent.keyDown(workspace,{key:'>',code:'Period',altKey:true,shiftKey:true});
+  for(let i=0;i<3;i++)fireEvent.keyDown(workspace,{key:'.',code:'Period',altKey:true});
+  if(control==='shortcut')fireEvent.keyDown(workspace,{key:'T',code:'KeyT',ctrlKey:true,shiftKey:true});
+  else click('Untie selected notes');
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(history.length+1));
+  expect(c.getState().snapshot.project.edits.at(-1)).toMatchObject({type:'setSelectionTies',tied:false,exactRange:true,
+    selection:{range:{start:{bar:0,tick:2880},end:{bar:1,tick:0}}}});
+  expect(voice().beats.map(beat=>[beat.playbackDuration,beat.notes[0].realValue,beat.notes[0].isTieDestination]))
+    .toEqual([...pitches.map(pitch=>[960,pitch,false]),[960,pitches[2],false]]);
+  click('Undo');
+  await waitFor(()=>expect(c.getState().snapshot.project.edits).toEqual(history));
+  expect(voice().beats.map(beat=>beat.playbackDuration)).toEqual([960,960,1920]);
+});
 /** The range from the first beat to the middle of the half note (two whole notes and the first half of the third), then Ctrl+Shift+Delete. */
 async function cutIntoHalf(c:DocumentController){
   const workspace=screen.getByRole('region',{name:'Score workspace'});
@@ -667,6 +1691,21 @@ async function cutIntoHalf(c:DocumentController){
   await waitFor(()=>expect(c.getState().snapshot.project.edits).toHaveLength(before+1));
   return workspace;
 }
+it.each(['parchment','verticalPage','horizontalPage','grid'] as const)('selects only the tail of a held note in %s and cuts it without removing its syllable',async layout=>{
+  const c=await setup(wordsProject(true),undefined,{view:{scoreDisplay:{layout,zoomMode:'manual'}}}),workspace=screen.getByRole('region',{name:'Score workspace'});
+  const history=c.getState().snapshot.project.edits.length;
+  fireEvent.keyDown(workspace,{key:'ArrowRight',shiftKey:true});
+  for(let i=0;i<2;i++)fireEvent.keyDown(workspace,{key:'>',code:'Period',altKey:true,shiftKey:true});
+  for(let i=0;i<3;i++)fireEvent.keyDown(workspace,{key:'.',code:'Period',altKey:true});
+  expect(selectionSummary()).toBe('1 note · 1 beat');
+  expect(c.getState().snapshot.project.edits).toHaveLength(history);
+  fireEvent.keyDown(workspace,{key:'x',ctrlKey:true});
+  await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)).toMatchObject({type:'cutSelection',selection:{range:{start:{bar:0,tick:2880},end:{bar:1,tick:0}}}}));
+  const voice=()=>c.getState().score.tracks[0].staves[0].bars[0].voices[0];
+  expect(voice().beats.map(b=>[b.duration,b.notes.length])).toEqual([[4,1],[4,1],[4,1],[4,0]]);
+  expect(screen.queryByText(/lyric words? (was|were) removed/)).toBeNull();
+  fireEvent.keyDown(workspace,{key:'z',ctrlKey:true});await waitFor(()=>expect(voice().beats[2].duration).toBe(2));
+});
 it('a cut that takes lyric words away says how many and that Undo brings them back, and Undo takes the notice away',async()=>{
   const c=await setup(wordsProject(true));const workspace=await cutIntoHalf(c);
   expect(c.getState().snapshot.project.edits.at(-1)?.type).toBe('cutSelection');
@@ -2894,23 +3933,85 @@ describe('GP8 edit and cursor keys',()=>{
     press({key:'5',ctrlKey:true});press({key:'5',altKey:true});press({key:'5',metaKey:true});await quiet();
     expect(edits(c)).toHaveLength(2);
   });
-  it('digits typed on a drum track shown as drum tab write no fret: the display copy is never edited, the notice says so, and nothing is recorded',async()=>{
+  it.each(['tablature','standardTab'] as const)('enters written drum numbers as one edit in %s',async profile=>{
     const base={...blankProject(),edits:[{type:'addPercussionTrack',name:'Kit',program:0},{type:'addPercussionNote',target:{track:1,staff:0,bar:0,voice:0,beat:0},articulation:36}] as EditCommand[]};
     const id=trackIdentity(buildScore(base).tracks[1]);
-    for(const profile of ['tablature','standardTab'] as const){
-      const drums=await setup({...base,edits:[...base.edits,{type:'setEngraving',engraving:{...defaultEngraving(),profiles:[{trackId:id,profile}]}} as EditCommand]});
-      fireEvent.click(screen.getByRole('button',{name:'Select track Kit'}));
-      await waitFor(()=>expect(cursor()).toBeTruthy());await quiet();
-      const shown=(engravingView.mock.lastCall![0] as {projection:{score:{tracks:{staves:{isPercussion:boolean}[]}[]}}}).projection.score.tracks[1].staves;
-      expect(shown.map(staff=>staff.isPercussion)).toEqual(profile==='tablature'?[false]:[true,false]);
-      const before=edits(drums).length;
-      press({key:'5'});
-      expect(await screen.findByText('Fret numbers can only be typed on a staff with strings.')).toBeInTheDocument();
-      await quiet();expect(edits(drums)).toHaveLength(before);
-      expect(drums.getState().score.tracks[1].staves[0].isPercussion).toBe(true);
-      expect(drums.getState().score.tracks[1].staves[0].bars[0].voices[0].beats[0].notes.map(note=>note.percussionArticulation)).toEqual([36]);
-      cleanup();
-    }
+    const drums=await setup({...base,edits:[...base.edits,{type:'setEngraving',engraving:{...defaultEngraving(),profiles:[{trackId:id,profile}]}} as EditCommand]});
+    fireEvent.click(screen.getByRole('button',{name:'Select track Kit'}));
+    await waitFor(()=>expect(cursor()).toMatchObject({track:1,beat:0}));await quiet();
+    const before=edits(drums).length;
+    const written=()=>drums.getState().score.tracks[1].staves[0].bars[0].voices[0].beats[0].notes.map(note=>note.percussionArticulation);
+    press({key:'3'});expect(edits(drums)).toHaveLength(before);
+    press({key:'8'});
+    await waitFor(()=>expect(written()).toEqual([36,38]));await quiet();
+    expect(edits(drums).slice(before)).toMatchObject([{type:'addPercussionNote',articulation:38}]);
+    press({key:'1'});press({key:'0'});expect(edits(drums)).toHaveLength(before+1);
+    press({key:'0'});
+    await waitFor(()=>expect(written()).toEqual([36,100]));await quiet();
+    expect(edits(drums).slice(before+1)).toMatchObject([{type:'setPercussionNote',noteIndex:1,articulation:100}]);
+    expect(drums.getState().score.tracks[1].staves[0].isPercussion).toBe(true);
+    press({key:'3'});press({key:'6'});
+    expect(screen.getByText('36 is already on this beat.')).toBeInTheDocument();
+    expect(written()).toEqual([36,100]);expect(edits(drums)).toHaveLength(before+2);
+    press({key:'z',ctrlKey:true});await waitFor(()=>expect(written()).toEqual([36,38]));await quiet();
+    press({key:'0'});await quiet();
+    expect(written()).toEqual([36,38]);
+    expect(screen.getByText(/No drum sound uses 0/)).toBeInTheDocument();
+  });
+  it('prefers the written snare over an imported MIDI alias and drains Enter after a queued drum prefix',async()=>{
+    const point={track:1,staff:0,bar:0,voice:0,beat:0};
+    const score=buildScore({...blankProject(),edits:[{type:'addPercussionTrack',name:'Kit',program:0},{type:'addPercussionNote',target:point,articulation:36}]});
+    const track=score.tracks[1],head=model.MusicFontSymbol.NoteheadBlack;
+    track.percussionArticulations=[
+      new model.InstrumentArticulation('Other hit',5,38,head,head,head),
+      new model.InstrumentArticulation('Snare',3,38,head,head,head,undefined,undefined,38),
+      new model.InstrumentArticulation('Kick Drum',7,36,head,head,head,undefined,undefined,36),
+      new model.InstrumentArticulation('Custom hit',4,1,head,head,head),
+    ];
+    track.staves[0].bars[0].voices[0].beats[0].notes[0].percussionArticulation=2;
+    const alias=new model.Note();alias.percussionArticulation=0;
+    track.staves[0].bars[0].voices[0].beats[0].addNote(alias);
+    const bytes=exportGpInterchange(score,new Settings());
+    const base={kind:'file' as const,filename:'Kit.gp',bytesBase64:Buffer.from(bytes).toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex')};
+    const project={...blankProject(),base};
+    const id=trackIdentity(buildScore(project).tracks[1]);
+    const drums=await setup({...project,edits:[{type:'setEngraving',engraving:{...defaultEngraving(),profiles:[{trackId:id,profile:'tablature'}]}}]});
+    fireEvent.click(screen.getByRole('button',{name:'Select track Kit'}));await quiet();
+    const written=()=>drums.getState().score.tracks[1].staves[0].bars[0].voices[0].beats[0].notes.map(note=>note.percussionArticulation);
+    expect(written()).toEqual([2,0]);
+    const hold=holdEdits(drums);
+    press({key:'3'});press({key:'8'});press({key:'1'});press({key:'Enter'});
+    await waitFor(()=>expect(hold.held).toHaveLength(1));await hold.next();
+    await waitFor(()=>expect(written()).toEqual([2,0,1]));
+    await waitFor(()=>expect(hold.held).toHaveLength(1));await hold.next();
+    await waitFor(()=>expect(written()).toEqual([2,0,3]));
+  });
+  it('moves the drum tab caret between drawn lines across voices without an edit',async()=>{
+    const point={track:1,staff:0,bar:0,voice:0,beat:0};
+    const base={...blankProject(),edits:[
+      {type:'addPercussionTrack',name:'Kit',program:0},
+      {type:'addPercussionNote',target:point,articulation:36},
+      {type:'addPercussionNote',target:point,articulation:49},
+      {type:'addVoice',track:1,staff:0},
+      {type:'addPercussionNote',target:{...point,voice:1},articulation:42},
+    ] as EditCommand[]};
+    const id=trackIdentity(buildScore(base).tracks[1]);
+    const drums=await setup({...base,edits:[...base.edits,{type:'setEngraving',engraving:{...defaultEngraving(),profiles:[{trackId:id,profile:'tablature'}]}}]});
+    fireEvent.click(screen.getByRole('button',{name:'Select track Kit'}));
+    fireEvent.click(screen.getByRole('button',{name:'Select rendered chord note'}));
+    const before=edits(drums).length;
+    expect(engravingView.mock.lastCall![0].editNoteIndex).toBe(1);
+    press({key:'ArrowDown'});
+    expect(cursor()).toMatchObject({track:1,voice:1,beat:0});
+    press({key:'ArrowDown'});
+    expect(cursor()).toMatchObject({track:1,voice:0,beat:0});
+    expect(engravingView.mock.lastCall![0].editNoteIndex).toBe(0);
+    press({key:'ArrowUp'});
+    expect(cursor()).toMatchObject({track:1,voice:1,beat:0});
+    press({key:'ArrowUp'});
+    expect(cursor()).toMatchObject({track:1,voice:0,beat:0});
+    expect(engravingView.mock.lastCall![0].editNoteIndex).toBe(1);
+    expect(edits(drums)).toHaveLength(before);
   });
   it('says why a digit cannot write: no strings on the staff, and a refused write',async()=>{
     const drums=await setup({...blankProject(),edits:[{type:'addPercussionTrack',name:'Kit',program:0}] as EditCommand[]});
@@ -3313,6 +4414,52 @@ it('edits the score by clicking a scale overlay position: one undoable edit, and
   click('Close scales');click('Undo');await waitFor(()=>expect(currentBeat(c).notes).toHaveLength(1));
   expect(c.getState().snapshot.project.edits).toEqual(seededProject().edits);
 });
+it('shows the selected scale on the main fretboard and edits a marked fret through the score',async({onTestFinished})=>{
+  onTestFinished(()=>window.localStorage.removeItem(instrumentViewKey));
+  const c=await setup(seededProject());
+  fireEvent.click(screen.getByRole('button',{name:'Instrument'}));
+  fireEvent.change(screen.getByLabelText('Instrument view mode'),{target:{value:'drums'}});
+  openScales();
+  const dialog=await screen.findByRole('dialog',{name:'Scale browser'});
+  fireEvent.click(within(dialog).getByRole('button',{name:'Show on instrument'}));
+  expect(dialog).not.toBeInTheDocument();
+  const panel=screen.getByRole('region',{name:'Instrument view'});
+  expect(within(panel).getByLabelText('Instrument view mode')).toHaveValue('auto');
+  expect(panel).toHaveTextContent('C Major / Ionian');
+  expect(panel.querySelector('[data-scale="root"][data-string="1"][data-fret="8"]')).toBeInTheDocument();
+  expect(panel.querySelector('[data-scale][data-string="1"][data-fret="2"]')).not.toBeInTheDocument();
+  expect(integration.commits).not.toHaveBeenCalled();
+  const editNotes=within(panel).getByRole('checkbox',{name:'Click to edit notes'}) as HTMLInputElement;
+  if(!editNotes.checked)fireEvent.click(editNotes);
+  fireEvent.click(within(panel).getByRole('button',{name:'String 1, fret 8 (C3)'}));
+  await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)).toEqual({type:'setNote',target:origin,string:1,fret:8}));
+  expect(integration.commits).toHaveBeenCalledTimes(1);
+  const clear=within(panel).getByRole('button',{name:'Clear scale overlay'});
+  clear.focus();fireEvent.click(clear);
+  expect(panel.querySelector('[data-scale]')).not.toBeInTheDocument();
+  expect(within(panel).getByLabelText('Instrument view mode')).toHaveValue('drums');
+  expect(within(panel).getByRole('heading',{name:/Guitar/})).toHaveFocus();
+  expect(integration.commits).toHaveBeenCalledTimes(1);
+});
+it('opens the keyboard panel with scale roots and tones on a pitched staff',async()=>{
+  const c=await setup({...blankProject(),edits:[{type:'addPitchedTrack',name:'Piano',program:0}]});
+  fireEvent.click(screen.getByRole('button',{name:'Select track Piano'}));
+  const before=c.getState().snapshot;
+  openScales();
+  fireEvent.click(within(screen.getByRole('dialog',{name:'Scale browser'})).getByRole('button',{name:'Show on instrument'}));
+  const panel=screen.getByRole('region',{name:'Keyboard panel'});
+  expect(panel.querySelector('[data-key="60"][data-scale="root"]')).toBeInTheDocument();
+  expect(panel.querySelector('[data-key="62"][data-scale="tone"]')).toBeInTheDocument();
+  expect(panel.querySelector('[data-key="61"][data-scale]')).not.toBeInTheDocument();
+  expect(c.getState().snapshot).toBe(before);
+  const editNotes=within(panel).getByRole('checkbox',{name:'Click to edit notes'}) as HTMLInputElement;
+  if(!editNotes.checked)fireEvent.click(editNotes);
+  const root=within(panel).getByRole('button',{name:'C4'});
+  expect(root).toHaveAccessibleDescription('Scale root');
+  fireEvent.keyDown(root,{key:'Enter'});
+  await waitFor(()=>expect(c.getState().snapshot.project.edits.at(-1)).toEqual({type:'addPitchedNote',target:{...origin,track:1},pitch:60}));
+  expect(integration.commits).toHaveBeenCalledTimes(1);
+});
 
 // Review round: a click in the instrument publishes the selection a score click publishes.
 const farTarget={track:0,staff:0,bar:1,voice:0,beat:0};
@@ -3326,6 +4473,20 @@ async function instrumentWithNoteAt(at:typeof origin){
   fireEvent.click(screen.getByRole('button',{name:'Hide instrument'}));fireEvent.click(screen.getByRole('button',{name:'Show instrument'}));
   return {c,mark:await screen.findByRole('button',{name:/^Select A4/})};
 }
+it('moves the score cursor to the written drum hit clicked in the instrument dock without editing',async()=>{
+  window.localStorage.removeItem(instrumentEditKey);
+  const drum={...farTarget,track:1};
+  const c=await setup({...blankProject(),edits:[{type:'addPercussionTrack',name:'Kit',program:0},{type:'addPercussionNote',target:drum,articulation:91}]});
+  fireEvent.click(screen.getByRole('button',{name:'Select track Kit'}));
+  integration.activeNotes.mockImplementation(()=>[{...planNote(drum,38,0),trackId:trackIdentity(c.getState().score.tracks[1])}] as never);
+  fireEvent.click(screen.getByRole('button',{name:'Instrument'}));
+  const before=c.getState().snapshot;
+  fireEvent.click(await screen.findByRole('button',{name:'Select Snare in the score, bar 2, beat 1'}),{detail:1});
+  expect(cursorReading()).toMatch(/^Bar 2 · Beat 1 · Note 1/);
+  expect(c.getState().snapshot).toBe(before);
+  expect(integration.commits).not.toHaveBeenCalled();
+  integration.activeNotes.mockImplementation(()=>[]);
+});
 it('replaces an earlier range selection when an instrument note is clicked, so a cut only takes that beat',async()=>{
   const {c,mark}=await instrumentWithNoteAt(farTarget),workspace=screen.getByRole('region',{name:'Score workspace'});
   click('Select bar');fireEvent.click(mark);

@@ -2,11 +2,13 @@ import {waitForWorkspaceIdle,closeWelcomeLibrary,clickWorkstationButton,revealDo
 import { readActiveDocument } from './document-context.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync,writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync,statSync,writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { unzipSync,zipSync } from 'fflate';
 import { directory,launch,connect,stop } from './harness.mjs';
 import { buildInstrumentFixture,fixturePath } from './instrument-fixture.mjs';
+import { parseSmf } from '../../scripts/fermata-probe.mjs';
 
 await buildInstrumentFixture();const sourceHash=createHash('sha256').update(readFileSync(fixturePath)).digest('hex');
 // Pasting whole bars replaces their measures, which counts as an explicit common/cut choice, so GP export writes the choice most bars make and
@@ -24,9 +26,26 @@ try{
   const details=label=>propertiesSection(page,label);
   const change=(label,value)=>page.getByLabel(label,{exact:true}).fill(String(value));
   await button('Open');await button('Track 4: Keys');await details('Music selection');await button('Select bar');
-  const workspace=page.getByRole('region',{name:'Score workspace'});await workspace.focus();await page.keyboard.press('Control+c');await idle();
+  const workspace=page.getByRole('region',{name:'Score workspace'});await workspace.focus();const copiedAt=Date.now();await page.keyboard.press('Control+c');await idle();
   await details('Musical clipboard');await page.getByText('Complete bars inserted before measure 1',{exact:true}).waitFor();assert.equal((await snapshot()).project.edits.length,0);
-  await button('New');await details('Musical clipboard');await page.getByText('Complete bars inserted before measure 1',{exact:true}).waitFor();
+  const clipboardPath=execFileSync('powershell.exe',['-NoProfile','-STA','-Command','Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::GetFileDropList()'],{encoding:'utf8'}).trim();
+  assert.match(clipboardPath,/[/\\]phrase-clipboard[/\\][a-f0-9]{64}\.mid$/);
+  assert.ok(statSync(clipboardPath).mtimeMs>=copiedAt-1);
+  const clipboardMidi=parseSmf(readFileSync(clipboardPath));
+  assert.equal(clipboardMidi.ppq,480);
+  assert.deepEqual(clipboardMidi.notes.map(n=>[n.key,n.on,n.off]),[[60,0,1920],[64,0,1920],[67,0,1920]]);
+  result.windowsFileClipboard=true;
+  // A newer private Guitar Pro copy cannot be decoded. Ordinary Paste must
+  // leave the score intact even though the app still has its chord in memory.
+  execFileSync('powershell.exe',['-NoProfile','-STA','-Command',`Add-Type -AssemblyName System.Windows.Forms
+    $data=New-Object System.Windows.Forms.DataObject
+    $data.SetData('app/gp',$false,[System.IO.MemoryStream]::new([byte[]]@(32)))
+    [System.Windows.Forms.Clipboard]::SetDataObject($data,$true)`]);
+  await button('New');await workspace.focus();await page.keyboard.press('Control+v');
+  await page.getByRole('alert').filter({hasText:'TabPlayer cannot read the selected Guitar Pro notes'}).waitFor();
+  assert.equal((await snapshot()).project.edits.length,0);
+  result.newerGuitarProCopyPreservesScore=true;
+  await details('Musical clipboard');await page.getByText('Complete bars inserted before measure 1',{exact:true}).waitFor();
   await change('Paste repetitions',2);await page.getByLabel('Track automations',{exact:true}).uncheck();await button('Paste music');
   let native=await snapshot();assert.equal(native.project.edits.length,1);assert.equal(native.project.edits[0].type,'pasteMusic');assert.equal(native.project.edits[0].options.count,2);
   assert.ok(!native.project.edits[0].clip.scoreJson.includes('Authored instrument view fixture'));assert.ok(!native.project.edits[0].clip.scoreJson.includes('TabPlayer desktop verification'));result.crossDocumentClipboard=true;

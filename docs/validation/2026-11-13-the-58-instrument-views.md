@@ -44,3 +44,21 @@ Run in the worktree, nothing else:
 - Desktop drivers changed for the neck and keyboard now being a `group`, not an `img`, in the instrument view: `tests/desktop/critique-fixes.mjs`, `instruments.mjs`, `native-audio.mjs`, `parity-instrument-entry.mjs`, `parity-instrument-handedness.mjs`, `parity-partial-capo.mjs`. Drum kit lookups stay `img`. **These drivers were not run.**
 
 Limits: not run in the desktop app; the held ring, hit targets and focus rings have not been looked at on screen; the browser-only WebView storage limit above.
+
+## Drum hit selection · 28 November 2026
+
+A lit drum, percussion strip item or additional pad selects its written hit in the score. Keyboard users can move between lit targets with the arrow keys and select with Enter or Space. Repeated selection cycles by written beat time across voices. Custom articulations that share a MIDI key select the hit for their written instrument. Click to edit notes still enables note entry.
+
+TypeScript, 215 instrument and help tests, and four focused App checks passed. Independent review covered written-note mapping, keyboard navigation and desktop selectors. The App check confirms that selecting the hit changes the score cursor and leaves the document revision and history intact. The desktop driver selectors now expect an interactive drum kit. The updated drivers and Windows build were not run for this change.
+
+## Tied continuations in Playing and Next Beat · 28 November 2026
+
+Playing uses the performed beat time to replace a sounding attack with its written tie continuation. The held fret or key has a distinct mark and a tied label. Picking the mark selects the written continuation. Next Beat previews a tie-only beat and shows any new attacks on that beat. The view reads the score and playback schedule without changing the audio plan or score history.
+
+Regression coverage includes a tie chain across a measure boundary, a held note after a legato slide, fresh notes alongside a held note, count-in, loops, ranges, repeats, and swung simile bars whose written sources may be skipped by a coda jump. Independent review exercised all six swing subdivisions on the coda fixture.
+
+The isolated Windows driver opened a generated four-beat score starting with two tied G2 quarter notes. It observed the dashed mark in Next Beat and while paused within the tie in Playing. It clicked the mark, verified the cursor moved to bar 1, beat 2, and confirmed the project was unchanged.
+
+The portable Guitar Pro 8.0.0 build 18 opened the same file. In its Beat view, the attack and continuation both showed the same filled G marker on the fretboard. In Beat + Next Beat, the tie shared the current G position when beat 1 was selected. During the tied beat, Guitar Pro showed the filled G and a pale A marker for the following attack. TabPlayer's dashed mark and tied label follow the ticket's requirement to distinguish the continuation. The Guitar Pro fretboard option was restored to Beat after the comparison.
+
+On the final build, TypeScript passed, 396 instrument, playback, help and Fretlight tests passed with one existing skip, and 22 focused App tests passed. The Windows instrument driver also clicked the Crash surface, verified bar 1, beat 1, note 2 in the score cursor, and confirmed the project and generated source file were unchanged.

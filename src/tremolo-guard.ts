@@ -1,4 +1,5 @@
 import { midi, model } from '@coderline/alphatab';
+import { fixedTremoloInterval } from './editor/fixed-tremolo';
 
 // alphaTab 1.8.4 sounds a tremolo by stepping `getDurationAsTicks(duration) * beatDurationFactor`
 // ticks along the note's length. When that step is not a positive number (a 128th or
@@ -50,13 +51,22 @@ export function collectUntimedTremolo<T>(run: () => T): { result: T; beats: mode
 if (!prototype[installed]) {
   prototype._generateTremoloPicking = function guarded(this: Generator, note, noteStart, duration, noteKey, velocity, channel) {
     const effect = note.beat.tremoloPicking;
+    const fixed = fixedTremoloInterval(note.beat);
     // The public loop is `while (noteStart + 10 < noteStart + untilTieOrSlideEnd)`; outside it nothing is generated.
-    if (effect && effect.marks !== 0 && noteStart + 10 < noteStart + duration.untilTieOrSlideEnd) {
-      const step = effect.getDurationAsTicks(note.beat.duration) * duration.beatDurationFactor;
+    if (effect && effect.marks !== 0 && duration.untilTieOrSlideEnd > (fixed === undefined ? 10 : 0)) {
+      const step = fixed ?? effect.getDurationAsTicks(note.beat.duration) * duration.beatDurationFactor;
       const attacks = step > 0 ? Math.ceil(duration.untilTieOrSlideEnd / step) : Infinity;
       const total = (used.get(this) ?? 0) + attacks;
       if (attacks <= TREMOLO_BEAT_ATTACKS && total <= TREMOLO_GENERATION_ATTACKS) {
         used.set(this, total);
+        if (fixed !== undefined) {
+          // Guitar Pro gives the last attack its full interval even when it extends beyond the written beat.
+          const track = note.beat.voice.bar.staff.track.index;
+          for (let attack = 0; attack < attacks; attack++) {
+            this._handler.addNote(track, noteStart + attack * fixed, fixed, noteKey, velocity, channel);
+          }
+          return;
+        }
         return original.call(this, note, noteStart, duration, noteKey, velocity, channel);
       }
       for (const beats of collectors) beats.push(note.beat);

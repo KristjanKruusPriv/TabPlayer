@@ -36,6 +36,17 @@ export function tremoloMarks(duration:number,speed:number) {
 export function tremoloSpeed(beat:model.Beat|undefined) {
   if(!beat?.tremoloPicking)return null;const speed=durationDenominator(beat.duration)*2**Math.max(1,beat.tremoloPicking.marks);return speed<1?-1/speed:speed;
 }
+export interface Straddle {beat:model.Beat;start:number;length:number}
+/** The written beat containing a tick strictly between its boundaries. */
+export function beatAtInteriorTick(voice:model.Voice,tick:number):Straddle|null {
+  const nominal=voice.bar.masterBar.calculateDuration(false);let start=0;
+  for(const beat of voice.beats){
+    const length=rhythmTicks(beat,nominal);
+    if(start<tick&&tick<start+length)return {beat,start,length};
+    start+=length;
+  }
+  return null;
+}
 export function rhythmTicks(beat:model.Beat,measureTicks=beat.voice.bar.masterBar.calculateDuration(false)) {
   if(beat.isEmpty||beat.graceType!==model.GraceType.None)return 0;
   if(beat.isFullBarRest)return measureTicks;
@@ -45,6 +56,11 @@ export function rhythmTicks(beat:model.Beat,measureTicks=beat.voice.bar.masterBa
   if(beat.tupletNumerator>0&&beat.tupletDenominator>0)ticks=Math.trunc(ticks*beat.tupletDenominator/beat.tupletNumerator);
   return ticks;
 }
+/** alphaTab scales the nominal picking interval by the written beat length. */
+export function writtenTremoloPulse(duration:number,marks:number,ticks:number):number {
+  const nominal=3840/duration;
+  return Math.trunc(nominal/2**marks)*ticks/nominal;
+}
 export function validateCapacity(voice:model.Voice,measureTicks=voice.bar.masterBar.calculateDuration(false),freeTime=voice.bar.masterBar.isFreeTime) {
   if(!freeTime&&voice.beats.reduce((sum,b)=>sum+rhythmTicks(b,measureTicks),0)>measureTicks)throw new Error('That rhythm would overfill this measure. Shorten or remove another beat first.');
 }
@@ -52,13 +68,21 @@ export function validateCapacity(voice:model.Voice,measureTicks=voice.bar.master
 export function restBeats(ticks:number):model.Beat[] {
   const choices:Array<{duration:number;dots:number;ticks:number}>=[];
   for(const duration of [-4,-2,1,2,4,8,16,32,64,128,256])for(let dots=0;dots<=3;dots++){const base=Math.trunc(3840/(duration<0?1/-duration:duration));let ticks=base;for(let dot=1;dot<=dots;dot++)ticks+=Math.trunc(base/2**dot);choices.push({duration,dots,ticks});}
+  const makeRest=({duration,dots,ticks}:(typeof choices)[number])=>{
+    const rest=Object.assign(new model.Beat(),{duration,dots,isEmpty:false});
+    const base=3840/(duration<0?1/-duration:duration);
+    // AlphaTab omits the third dot and rounds very short double dots differently.
+    // Keep the same integer length for the generated rest in notation and playback.
+    if(dots===3||ticks!==base*(2-2**-dots))rest.overrideDisplayDuration=ticks;
+    return rest;
+  };
   choices.sort((a,b)=>b.ticks-a.ticks||a.dots-b.dots);const result:model.Beat[]=[];let remaining=ticks;
-  for(const choice of choices)while(remaining>=choice.ticks){result.push(Object.assign(new model.Beat(),{duration:choice.duration,dots:choice.dots,isEmpty:false}));remaining-=choice.ticks;}
+  for(const choice of choices)while(remaining>=choice.ticks){result.push(makeRest(choice));remaining-=choice.ticks;}
   if(remaining===0)return result;
   // Truncated dots at 1/256 have 22/25/26 tick lengths, so a greedy
   // decomposition can fail even when another exact supported sum exists.
   const path=new Int32Array(ticks+1);path.fill(-1);path[0]=-2;
   for(let amount=1;amount<=ticks;amount++)for(let index=0;index<choices.length;index++){const previous=amount-choices[index].ticks;if(previous>=0&&path[previous]!==-1){path[amount]=index;break;}}
   if(path[ticks]===-1)throw new Error('The remaining gap cannot be represented by exact supported rests.');
-  const exact:model.Beat[]=[];for(let amount=ticks;amount>0;){const choice=choices[path[amount]];exact.push(Object.assign(new model.Beat(),{duration:choice.duration,dots:choice.dots,isEmpty:false}));amount-=choice.ticks;}return exact;
+  const exact:model.Beat[]=[];for(let amount=ticks;amount>0;){const choice=choices[path[amount]];exact.push(makeRest(choice));amount-=choice.ticks;}return exact;
 }

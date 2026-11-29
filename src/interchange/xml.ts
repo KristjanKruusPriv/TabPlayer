@@ -28,6 +28,27 @@ function scan(xml:string,visit:(tag:Tag)=>void|false):boolean {
   return true;
 }
 
+/** Native score-view files are addressed by the IDs in this root-level list. */
+export function gpifScoreViewIds(xml:string):string[] {
+  const ids:string[]=[];
+  let depth=0,inViews=false;
+  const supported=scan(xml,tag=>{
+    if(tag.closing){
+      depth--;
+      if(inViews&&depth===1&&tag.name==='ScoreViews')return false;
+      return;
+    }
+    if(depth===1&&tag.name==='ScoreViews')inViews=true;
+    if(inViews&&depth===2&&tag.name==='ScoreView'){
+      const id=/\sid\s*=\s*(["'])(\d+)\1/.exec(tag.raw)?.[2];
+      if(id===undefined){ids.length=0;return false;}
+      ids.push(id);
+    }
+    if(!tag.empty)depth++;
+  });
+  return supported&&new Set(ids).size===ids.length?ids:[];
+}
+
 export function projectGpifTracks(xml:string,notation?:{beatIds:ReadonlySet<number>;masterBars:boolean}):GpifProjection|undefined {
   let depth=0,masterStart=-1,tracksStart=-1,masterBarsStart=-1,master:XmlSpan|undefined,tracks:XmlSpan|undefined,masterBars:XmlSpan|undefined;
   let inBeats=false,beatStart=-1,beatId:number|undefined;

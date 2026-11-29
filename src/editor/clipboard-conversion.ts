@@ -42,7 +42,7 @@ function rhythmRest(beat:model.Beat) {
 }
 
 /** Converts a detached copied beat; callers own final model rebuilding and link checks. */
-export function convertClipboardBeat(beat:model.Beat,sourceStaff:model.Staff,destinationStaff:model.Staff):void {
+export function convertClipboardBeat(beat:model.Beat,sourceStaff:model.Staff,destinationStaff:model.Staff,fitTrills=true,fixedFingerings?:ReadonlySet<model.Note>):void {
   if(sourceStaff.isPercussion!==destinationStaff.isPercussion){rhythmRest(beat);return;}
   if(sourceStaff.isPercussion){
     const mapping=drumMapping(beat,sourceStaff.track,destinationStaff.track);
@@ -53,10 +53,11 @@ export function convertClipboardBeat(beat:model.Beat,sourceStaff:model.Staff,des
   const sourceNotes=beat.notes.map(note=>{
     if(note.isPercussion||(!note.isStringed&&!note.isPiano))throw new Error('Choose melodic source notes for pitch conversion.');
     if(note.isStringed&&(!integer(note.string,1,sourceStaff.tuning.length)||!integer(note.fret,0,127)))throw new Error('The source string placement is invalid.');
+    if(fitTrills&&note.isTrill)pitch(note.trillValue);
     const value=candidate(note,sourceStaff);pitch(value.realValueWithoutHarmonic);pitch(value.realValue);return value;
   });
   const proposals:Partial<model.Note>[]=destinationStringed?
-    planFingering(destinationStaff,beat.notes.map((note,index)=>({note,pitch:sourceNotes[index].realValue,preferredString:note.isStringed?note.string:null,fixedString:note.isStringed&&(gesture||noteTechnique(note))?note.string:null})),127).map(({string,fret})=>({string,fret,octave:-1,tone:-1,percussionArticulation:-1})):
+    planFingering(destinationStaff,beat.notes.map((note,index)=>({note,pitch:sourceNotes[index].realValue,trillValue:fitTrills&&note.isTrill?note.trillValue:undefined,preferredString:note.isStringed?note.string:null,fixedString:note.isStringed&&(gesture||noteTechnique(note)||fixedFingerings?.has(note))?note.string:null})),127).map(({string,fret})=>({string,fret,octave:-1,tone:-1,percussionArticulation:-1})):
     sourceNotes.map(note=>{const written=note.realValue+destinationStaff.transpositionPitch;pitch(written);return {string:-1,fret:-1,octave:Math.floor(written/12),tone:written%12,percussionArticulation:-1};});
   for(let i=0;i<beat.notes.length;i++){
     const converted=candidate(beat.notes[i],destinationStaff,proposals[i]);pitch(converted.realValueWithoutHarmonic);pitch(converted.realValue);

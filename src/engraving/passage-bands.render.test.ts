@@ -82,6 +82,11 @@ describe('passageBands',()=>{
     const [band]=passageBands(world.lookup,[{bar:bar.index,from:first,to:last}]);
     expect(band.x).toBeCloseTo(bar.realBounds.x);expect(band.x+band.w).toBeCloseTo(bar.realBounds.x+bar.realBounds.w);
   });
+  it('draws both range edges inside the opening beat',()=>{
+    const bar=world.lookup.staffSystems[0].bars[0].index,beat=beatOf(bar,0),box=world.lookup.findBeat(beat)!.realBounds;
+    const [band]=passageBands(world.lookup,[{bar,from:beat,to:beat,fromFraction:.25,toFraction:.75}]);
+    expect(band.x).toBeCloseTo(box.x+box.w*.25);expect(band.w).toBeCloseTo(box.w*.5);
+  });
   it('trims the system a passage leaves, and the one it enters, at the edge beats',()=>{
     const first=world.lookup.staffSystems[0],second=world.lookup.staffSystems[1];
     const from=first.bars.at(-1)!.index,to=second.bars[0].index;

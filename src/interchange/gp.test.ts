@@ -1,14 +1,178 @@
 // @vitest-environment jsdom
 import { describe,expect,it,vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { exporter,importer,midi,model,Settings } from '@coderline/alphatab';
 import { strFromU8,strToU8,unzipSync,zipSync } from 'fflate';
 import { music } from '../editor/fixtures';
+import { makeMusicClip } from '../editor/clipboard-source';
+import { preparePasteMusic } from '../editor/clipboard-paste';
 import { selectScore } from '../export/selection';
+import { buildDocument,buildScore,checkpointFits,makeCheckpoint } from '../engine';
+import { blankProject } from '../project';
+import { buildPlaybackPlan } from '../audio/plan';
 import { copyGpInterchangeSource,exportGpInterchange,loadInterchangeScore } from './gp';
 
 const settings=new Settings();
 const xml=(bytes:Uint8Array)=>new DOMParser().parseFromString(strFromU8(unzipSync(bytes)['Content/score.gpif']),'application/xml');
+
+it('opens native piano clipboard saves as pitched notation and preserves earlier project replay',()=>{
+  const bytes=readFileSync('src/interchange/fixtures/gp8-clipboard-piano-phrase.gp');
+  const expected=[...xml(bytes).querySelectorAll('GPIF > Notes > Note > Properties > Property[name="Midi"] > Number')]
+    .map(node=>Number(node.textContent));
+  expect(expected.slice(0,9)).toEqual([48,49,50,51,52,53,54,55,76]);
+  const pitches=(score:model.Score)=>score.tracks[0].staves[0].bars.flatMap(bar=>bar.voices.flatMap(voice=>
+    voice.beats.flatMap(beat=>beat.notes.map(note=>note.realValue))));
+  const base={kind:'file' as const,filename:'native-piano.gp',bytesBase64:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex')};
+  const old={...blankProject(),base};
+  const fresh={...old,base:{...base,readGpPitchedNotes:true as const}};
+  const imported=loadInterchangeScore(bytes,settings);
+  expect(imported.tracks[0].staves[0].tuning).toEqual([]);
+  expect(pitches(imported)).toEqual(expected);
+  expect(pitches(buildScore(fresh))).toEqual(expected);
+  expect(buildPlaybackPlan(imported,1).notes.map(note=>note.key)).toEqual(expected);
+  expect(pitches(loadInterchangeScore(exportGpInterchange(imported,settings),settings))).toEqual(expected);
+  expect(pitches(buildScore(old))).toEqual(pitches(importer.ScoreLoader.loadScoreFromBytes(bytes,settings)));
+  expect(checkpointFits(makeCheckpoint(old,buildDocument(old),false),fresh,false)).toBe(false);
+});
+
+it('leaves a notation staff as read when the stored MIDI pitch contradicts the concert spelling',()=>{
+  const archive=unzipSync(readFileSync('src/interchange/fixtures/gp8-clipboard-piano-phrase.gp'));
+  const source=new DOMParser().parseFromString(strFromU8(archive['Content/score.gpif']),'application/xml');
+  source.querySelector('GPIF > Notes > Note > Properties > Property[name="Midi"] > Number')!.textContent='49';
+  archive['Content/score.gpif']=strToU8(new XMLSerializer().serializeToString(source));
+  const bytes=zipSync(archive);
+  const stock=importer.ScoreLoader.loadScoreFromBytes(bytes,settings).tracks[0].staves[0];
+  const imported=loadInterchangeScore(bytes,settings).tracks[0].staves[0];
+  expect(imported.tuning).toEqual(stock.tuning);
+  expect(imported.bars[0].voices[0].beats[0].notes.map(note=>note.string)).toEqual(
+    stock.bars[0].voices[0].beats[0].notes.map(note=>note.string));
+});
+
+it.each(['native accidental','key signature'])('keeps the concert and written pitches from a native B-flat trumpet score with %s',spelling=>{
+  const bytes=readFileSync('src/interchange/fixtures/gp8-native-trumpet.gp');
+  const pitches=(doc:Document)=>['ConcertPitch','TransposedPitch'].map(name=>{
+    const pitch=doc.querySelector(`Notes > Note > Properties > Property[name="${name}"] > Pitch`)!;
+    return ['Step','Accidental','Octave'].map(field=>pitch.querySelector(field)?.textContent);
+  });
+  const expected=[['B','','5'],['C','#','6']];
+  expect(pitches(xml(bytes))).toEqual(expected);
+  const score=loadInterchangeScore(bytes,settings),staff=score.tracks[0].staves[0];
+  expect(staff.displayTranspositionPitch).toBe(-2);
+  if(spelling==='key signature'){
+    const bar=staff.bars[0];
+    bar.keySignature=model.KeySignature.D;
+    bar.voices[0].beats[0].notes[0].accidentalMode=model.NoteAccidentalMode.Default;
+  }
+  const notes=(current:model.Score)=>buildPlaybackPlan(current,1).notes.map(({key,startTick,endTick})=>[key,startTick,endTick]);
+  expect(notes(score)).toEqual([[71,0,3840]]);
+  const exported=exportGpInterchange(score,settings);
+  expect(pitches(xml(exported))).toEqual(expected);
+  const reopened=loadInterchangeScore(exported,settings);
+  expect(reopened.tracks[0].staves[0].displayTranspositionPitch).toBe(-2);
+  expect(notes(reopened)).toEqual(notes(score));
+});
+
+it('retains both native pitch spellings for an E-flat alto saxophone part through a detached export',()=>{
+  const bytes=readFileSync('src/interchange/fixtures/gp8-native-alto-saxophone.gp');
+  const pitches=(doc:Document)=>[...doc.querySelectorAll('Notes > Note')].map(note=>
+    ['ConcertPitch','TransposedPitch'].map(name=>{
+      const pitch=note.querySelector(`Properties > Property[name="${name}"] > Pitch`)!;
+      return ['Step','Accidental','Octave'].map(field=>pitch.querySelector(field)?.textContent);
+    }));
+  const expected=[
+    [['A','','5'],['F','#','6']],
+    [['B','bb','5'],['G','b','6']],
+    [['D','#','6'],['B','#','6']],
+    [['E','bb','6'],['C','b','7']],
+  ];
+  expect(pitches(xml(bytes))).toEqual(expected);
+  const score=loadInterchangeScore(bytes,settings),detached=model.JsonConverter.jsonToScore(model.JsonConverter.scoreToJson(score),settings);
+  copyGpInterchangeSource(score,detached);
+  const exported=exportGpInterchange(detached,settings);
+  expect(pitches(xml(exported))).toEqual(expected);
+  const reopened=loadInterchangeScore(exported,settings);
+  expect(reopened.tracks[0].staves[0].displayTranspositionPitch).toBe(-9);
+  expect(buildPlaybackPlan(reopened,1).notes.map(({key,startTick,endTick})=>[key,startTick,endTick])).toEqual([
+    [69,0,960],[69,960,1920],[75,1920,2880],[74,2880,3840],
+  ]);
+  detached.tracks[0].staves[0].bars[0].voices[0].beats[1].notes[0].accidentalMode=model.NoteAccidentalMode.ForceSharp;
+  expect(pitches(xml(exportGpInterchange(detached,settings)))[1]).toEqual(expected[0]);
+});
+
+it('restores the native held pre-bend when opening a new project and keeps old replay as recorded',()=>{
+  const bytes=readFileSync('src/interchange/fixtures/gp8-native-held-prebend.gp');
+  const bend=(score:model.Score)=>score.tracks[0].staves[0].bars[3].voices[0].beats[0].notes[0];
+  const points=(score:model.Score)=>bend(score).bendPoints?.map(({offset,value})=>[offset,value]);
+  const file=xml(bytes),middle=[...file.querySelectorAll('Notes > Note > Properties')].find(properties=>
+    Number(properties.querySelector('Property[name="BendOriginValue"] > Float')?.textContent)===100
+      && Number(properties.querySelector('Property[name="BendDestinationValue"] > Float')?.textContent)===0);
+  expect(Number(middle?.querySelector('Property[name="BendMiddleOffset1"] > Float')?.textContent)).toBe(50);
+  expect(Number(middle?.querySelector('Property[name="BendMiddleValue"] > Float')?.textContent)).toBe(100);
+  const held=[[0,4],[30,4],[60,0]],legacy=[[0,4],[60,0]];
+  expect(points(importer.ScoreLoader.loadScoreFromBytes(bytes,settings))).toEqual(legacy);
+  const imported=loadInterchangeScore(bytes,settings);
+  expect(points(imported)).toEqual(held);
+  expect(bend(imported).bendType).toBe(model.BendType.Custom);
+  expect(points(loadInterchangeScore(exportGpInterchange(imported,settings),settings))).toEqual(held);
+  const start=imported.masterBars[3].start;
+  const sounding=buildPlaybackPlan(imported,1).notes.find(note=>note.startTick===start&&note.key===66);
+  expect(sounding?.pitch).toContainEqual({tick:start+479,semitones:2});
+  expect(sounding?.pitch.at(-1)).toEqual({tick:start+959,semitones:0});
+
+  const base={kind:'file' as const,filename:'prebend.gp',bytesBase64:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex'),readGpTrillRates:true as const};
+  const old={...blankProject(),base};
+  const fresh={...old,base:{...base,readGpBendHolds:true as const}};
+  expect(points(buildScore(old))).toEqual(legacy);
+  expect(points(buildScore(JSON.parse(JSON.stringify(fresh))))).toEqual(held);
+  const edited={...fresh,edits:[{type:'setScoreInfo' as const,title:'Saved after import',artist:'',tempo:120}]};
+  expect(points(buildScore(JSON.parse(JSON.stringify(edited))))).toEqual(held);
+  expect(checkpointFits(makeCheckpoint(old,buildDocument(old),false),fresh,false)).toBe(false);
+});
+
+it('declares the starting sound in a GP excerpt with music only in a lower voice',()=>{
+  const source=music(),track=source.tracks[0];
+  track.playbackInfo.bank=130;
+  for(const bar of track.staves[0].bars){
+    const upper=new model.Voice();
+    upper.bar=bar;
+    bar.voices.unshift(upper);
+    bar.voices[1].index=1;
+  }
+  const excerpt=selectScore(source,{tracks:[0],range:{first:1,last:1}});
+  const before=model.JsonConverter.scoreToJson(excerpt);
+  const document=xml(exportGpInterchange(excerpt,settings));
+  const sound=document.querySelector('Tracks > Track > Sounds > Sound');
+  const event=document.querySelector('Tracks > Track > Automations > Automation');
+
+  expect(sound?.querySelector('MIDI > Program')?.textContent).toBe('25');
+  expect(sound?.querySelector('MIDI > MSB')?.textContent).toBe('1');
+  expect(sound?.querySelector('MIDI > LSB')?.textContent).toBe('2');
+  expect(event?.querySelector('Type')?.textContent).toBe('Sound');
+  expect(event?.querySelector('Bar')?.textContent).toBe('0');
+  expect(event?.querySelector('Position')?.textContent).toBe('0');
+  expect(model.JsonConverter.scoreToJson(excerpt)).toBe(before);
+});
+
+it('restores explicit GP trill rates on raw import and keeps old project playback as recorded',()=>{
+  const source=music(),first=source.tracks[0].staves[0].bars[0].voices[0].beats[0].notes[0];
+  first.trillValue=first.realValue+2;first.trillSpeed=model.Duration.ThirtySecond;
+  const bytes=Buffer.from(exportGpInterchange(source,settings));
+  const rate=(score:model.Score)=>score.tracks[0].staves[0].bars[0].voices[0].beats[0].notes[0].trillSpeed;
+  expect(xml(bytes).querySelector('Trill ~ XProperties XProperty[id="688062467"] > Int')?.textContent).toBe('60');
+  const legacyRate=rate(importer.ScoreLoader.loadScoreFromBytes(bytes,settings));
+  expect(legacyRate).not.toBe(model.Duration.ThirtySecond);
+  expect(rate(loadInterchangeScore(bytes,settings))).toBe(model.Duration.ThirtySecond);
+
+  const base={kind:'file' as const,filename:'trill-rate.gp',bytesBase64:bytes.toString('base64'),sha256:createHash('sha256').update(bytes).digest('hex')};
+  const old={...blankProject(),base,partialCapo:true as const};
+  const current={...old,base:{...base,readGpTrillRates:true as const}};
+  const edited={...current,edits:[{type:'setScoreInfo' as const,title:'Saved after import',artist:'',tempo:120}]};
+  expect(rate(buildScore(old))).toBe(legacyRate);
+  expect(rate(buildScore({...edited,base}))).toBe(legacyRate);
+  expect(rate(buildScore(JSON.parse(JSON.stringify(edited))))).toBe(model.Duration.ThirtySecond);
+  expect(checkpointFits(makeCheckpoint(old,buildDocument(old),false),current,false)).toBe(false);
+});
 const changes=(score:model.Score)=>score.tracks.map(track=>track.staves.flatMap(staff=>staff.bars.flatMap(bar=>bar.voices.flatMap(voice=>voice.beats.flatMap(beat=>beat.automations.filter(a=>a.type===model.AutomationType.Volume||a.type===model.AutomationType.Balance).map(a=>({bar:bar.index,type:a.type,value:a.value,ratio:a.ratioPosition,linear:a.isLinear,visible:a.isVisible,text:a.text})))))));
 function authored(){
   const score=music(),second=model.JsonConverter.jsonToScore(model.JsonConverter.scoreToJson(music()),settings).tracks[0];second.name='Second';score.addTrack(second);score.finish(settings);
@@ -40,6 +204,35 @@ function midiNotes(score:model.Score){
     }
   }expect(p).toBe(bytes.length);return result;
 }
+it.each([
+  {positionsInQuarters:false,trackAutomations:true},
+  {positionsInQuarters:true,trackAutomations:true},
+  {positionsInQuarters:true,trackAutomations:false},
+])('pastes GP sound changes at their exact beat onsets when enabled ($positionsInQuarters quarter positions, $trackAutomations sounds)',({positionsInQuarters,trackAutomations})=>{
+  const source=music(),voice=source.tracks[0].staves[0].bars[0].voices[0];
+  voice.beats[1].automations.push(model.Automation.buildInstrumentAutomation(false,.25,30));
+  voice.beats[3].automations.push(model.Automation.buildInstrumentAutomation(false,.75,27));
+  const bytes=positionsInQuarters?readFileSync('src/interchange/fixtures/gp8-clipboard-sound-automation.gp'):exportGpInterchange(source,settings);
+  const loaded=loadInterchangeScore(bytes,settings),before=model.JsonConverter.scoreToJson(loaded);
+  const clip=makeMusicClip(loaded,{kind:'bars',tracks:[0],firstBar:0,lastBar:0},'singleTrack');
+  expect(model.JsonConverter.scoreToJson(loaded)).toEqual(before);
+  const destination=music();
+  for(const bar of destination.tracks[0].staves[0].bars){
+    while(bar.voices.length<loaded.tracks[0].staves[0].bars[0].voices.length){
+      const rest=new model.Voice();rest.addBeat(Object.assign(new model.Beat(),{isEmpty:true}));bar.addVoice(rest);
+    }
+  }
+  const {score}=preparePasteMusic(destination,{type:'pasteMusic',clip,options:{
+    target:{track:0,staff:0,bar:1,voice:0,beat:0},destinations:[{sourceTrack:0,track:0,staffMap:[0]}],count:1,placement:'beforeBar',
+    filters:{diagrams:false,texts:false,timers:false,trackAutomations,masterAutomations:false,sections:false},
+  }});
+  const midiFile=new midi.MidiFile();
+  new midi.MidiFileGenerator(score,settings,new midi.AlphaSynthMidiFileHandler(midiFile,true)).generate();
+  const channel=score.tracks[0].playbackInfo.primaryChannel;
+  const programs=midiFile.events.filter((event):event is midi.ProgramChangeEvent=>event instanceof midi.ProgramChangeEvent&&event.channel===channel);
+  expect(programs.map(event=>[event.tick,event.program])).toEqual(!trackAutomations?[[0,25]]:positionsInQuarters?
+    [[0,25],[3840,0],[4800,30],[6720,0],[7680,25]]:[[0,25],[4800,30],[6720,27],[7680,25]]);
+});
 describe('native GP channel-strip interchange',()=>{
   it('restores exact DSP values, flags and same-position order using MasterTrack order',()=>{
     const bytes=authored(),before=bytes.slice(),score=loadInterchangeScore(bytes,settings);

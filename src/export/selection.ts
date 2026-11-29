@@ -59,6 +59,7 @@ export function selectScore(score:model.Score,selection:ExportSelection):model.S
       copy.masterBars[first].tempoAutomations.unshift(inherited);
     }
     for(const track of copy.tracks){
+      if(track.lineBreaks)track.lineBreaks=new Set([...track.lineBreaks].filter(bar=>bar>=first&&bar<last).map(bar=>bar-first));
       const changes:{bar:number;tick:number;change:model.Automation}[]=[];
       for(const staff of track.staves)for(const bar of staff.bars.slice(0,first+1))for(const voice of bar.voices)for(const beat of voice.beats)for(const change of beat.automations){
         const tick=isGpMixAutomation(change)?change.ratioPosition*bar.masterBar.calculateDuration(false):beat.playbackStart;

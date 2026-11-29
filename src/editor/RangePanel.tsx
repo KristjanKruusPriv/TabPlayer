@@ -1,8 +1,8 @@
 import { useI18n } from '../i18n';
 import { useEffect,useState } from 'react';
 import type { RangeCommand,RangePanelProps,StrokeDirection,StrokeTechnique,VoiceAddress } from './range-types';
-import { resolveSelectionBeats,resolveSelectionNotes,selectionForBars,selectionForTrack,validateMusicSelection } from './range-selection';
-import { eraseCommandFor } from './range-cut';
+import { fractionWithinBeat,resolveSelectionBeats,resolveSelectionNotes,selectionForBars,selectionForTrack,validateMusicSelection } from './range-selection';
+import { acceptsOnlyWholeBeats,eraseCommandFor,noteEditCommandFor } from './range-cut';
 import { BusyFieldset } from '../ui/BusyFieldset';
 import { busyGuard } from '../ui/useBusyGuard';
 
@@ -30,14 +30,20 @@ export function RangePanel({score,target,selection,busy,locked=false,onSelection
   const staff=score.tracks[target.track]?.staves[target.staff];
   useEffect(()=>{setSemitones('1');setMaxFret('24');setStrings(staff?.tuning.map((_,index)=>index+1)??[]);setScope(readScope({score,target,selection}));setError('');},[score,selection,target.track,target.staff,target.bar,target.voice,target.beat]);
   let selectedBeats:ReturnType<typeof resolveSelectionBeats>=[],selectedNotes:ReturnType<typeof resolveSelectionNotes>=[],selectionError='';
-  if(selection)try{selectedBeats=resolveSelectionBeats(score,selection);selectedNotes=resolveSelectionNotes(score,selection);}catch(reason){selectionError=reason instanceof Error?reason.message:String(reason);}
+  if(selection)try{selectedBeats=resolveSelectionBeats(score,selection,true);selectedNotes=selection.kind==='notes'?resolveSelectionNotes(score,selection):selectedBeats.flatMap(beat=>beat.notes);}catch(reason){selectionError=reason instanceof Error?reason.message:String(reason);}
   const selectedLanes:VoiceAddress[]=selection&&!selectionError&&selection.kind==='range'?selection.range.lanes:selection&&!selectionError&&selection.kind==='bars'?selection.tracks.flatMap(track=>score.tracks[track].staves.flatMap(staff=>staff.bars.slice(selection.firstBar,selection.lastBar+1).flatMap(bar=>bar.voices.map(voice=>({track,staff:staff.index,voice:voice.index}))))):selectedBeats.map(beat=>({track:beat.voice.bar.staff.track.index,staff:beat.voice.bar.staff.index,voice:beat.voice.index}));
   const lanes=[...new Set(selectedLanes.map(lane=>t('editor.lane_label',{track:lane.track+1,staff:lane.staff+1,voice:lane.voice+1})))];
   const available=!!selection&&!selectionError&&selectedNotes.length>0;
   const hasStrings=available&&selectedLanes.every(lane=>{const staff=score.tracks[lane.track].staves[lane.staff];return !staff.isPercussion&&staff.tuning.length>0;})&&selectedNotes.every(note=>note.isStringed&&!note.isPercussion);
+  const rangeStart=selection?.kind==='range'?selection.range.start:null;
+  const hasStrokeBeats=!rangeStart||selectedBeats.some(beat=>beat.notes.length&&fractionWithinBeat(beat,rangeStart)===undefined);
   const melodic=available&&selectedNotes.every(note=>!note.isPercussion&&!note.beat.voice.bar.staff.isPercussion);
   const action=(work:()=>void)=>{try{work();setError('');}catch(reason){setError(reason instanceof Error?reason.message:String(reason));}};
-  const edit=(command:RangeCommand)=>action(()=>onEdit(command));
+  const edit=(command:RangeCommand)=>action(()=>{
+    const next=command.type==='transposeSelection'||command.type==='moveSelectionStrings'||command.type==='refingerSelection'||command.type==='setSelectionSustain'||command.type==='setSelectionTies'||command.type==='tieSelectionToEarlierPitch'?noteEditCommandFor(score,command):command;
+    if(acceptsOnlyWholeBeats(score,next))throw new Error(t('editor.range_edge_whole_beats_only'));
+    onEdit(next);
+  });
   const shift=(value:number)=>{
     if(!selection)return;
     if(!Number.isInteger(value)||value===0||value< -127||value>127){setError(t('editor.err_semitones'));return;}
@@ -95,7 +101,7 @@ export function RangePanel({score,target,selection,busy,locked=false,onSelection
           <div className="editor-actions"><button onClick={()=>setPattern('D U')}>{t('editor.alternate_picking')}</button><button onClick={()=>setPattern('D')}>{t('editor.all_downstrokes')}</button></div>
           <label>{t('editor.stroke_pattern')}<input value={pattern} aria-describedby="stroke-pattern-help" onChange={event=>setPattern(event.target.value)}/></label>
           <p className="muted" id="stroke-pattern-help">{t('editor.stroke_pattern_help')}</p>
-          <div className="editor-actions"><button onClick={()=>strokes(parseStrokes(pattern))}>{t('editor.apply_stroke_pattern')}</button><button onClick={()=>strokes(['none'])}>{t('editor.clear_strokes')}</button></div>
+          <div className="editor-actions"><button disabled={!hasStrokeBeats} onClick={()=>strokes(parseStrokes(pattern))}>{t('editor.apply_stroke_pattern')}</button><button disabled={!hasStrokeBeats} onClick={()=>strokes(['none'])}>{t('editor.clear_strokes')}</button></div>
         </fieldset>
       </fieldset>
     </fieldset>

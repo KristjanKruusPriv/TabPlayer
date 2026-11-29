@@ -36,11 +36,25 @@ describe('the builder (in memory)', () => {
     expect(new Set(ids).size).toBe(ids.length);
   });
 
+  it.each(['tracks-tuning', 'percussion'])('counts both tracks in the MIDI expectations for %s', (id) => {
+    const midi = kit.find((f) => f.meta.id === id)!.meta.midi;
+    expect(midi).toMatchObject({ notes: 16, onsets: [0, 1, 2, 3, 4, 5, 6, 7], quarters: 8 });
+  });
+
+  it('does not warn about a lost link in the links fixture', () => {
+    expect(kit.find((f) => f.meta.id === 'links')!.meta.warnings).toEqual([]);
+  });
+
+  it('writes the elapsed timer at bar 13 in milliseconds', () => {
+    const fixture = kit.find((f) => f.meta.id === 'strokes-gestures')!;
+    expect(gpifOf(fixture.bytes)).toContain('<Timer>24000</Timer>');
+  });
+
   it('writes with TabPlayer\'s exporter: its private additions are in score.gpif', () => {
     const gpif = (id: string) => gpifOf(kit.find((f) => f.meta.id === id)!.bytes);
     expect(gpif('curves-private')).toContain('name="TabPlayerCurves"');
     expect(gpif('fermata')).toContain('<Fermatas>');
-    expect(gpif('partial-capo')).toContain('<Bitset>111000</Bitset>');
+    expect(gpif('partial-capo')).toContain('<Bitset>000111</Bitset>');
     expect(gpif('tempo-unit')).toContain('<Value>80 3</Value>');
     expect(gpif('mix-automation')).toContain('<Type>DSPParam_12</Type>');
     expect(gpif('golpe')).toContain('<Golpe>Thumb</Golpe>');

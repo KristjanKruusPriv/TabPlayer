@@ -13,11 +13,13 @@ pub mod file_library;
 pub mod files;
 pub mod fretlight;
 pub mod fs_identity;
+mod gp_phrase;
 pub mod harmony;
 pub mod harmony_library;
 pub mod intake;
 pub mod launch;
 pub mod line_in;
+mod midi_clipboard;
 pub mod midi_in;
 pub mod midi_out;
 pub mod password_crypto;
@@ -1371,6 +1373,16 @@ pub fn run() {
         });
     #[cfg(not(feature = "desktop-test"))]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        midi_clipboard::guitar_pro_copy_sequence,
+        gp_phrase::read_guitar_pro_phrase,
+        gp_phrase::read_guitar_pro_tempo,
+        gp_phrase::choose_guitar_pro_source_layout,
+        gp_phrase::copy_to_guitar_pro,
+        midi_clipboard::copy_midi_file,
+        midi_clipboard::read_midi_clipboard,
+        midi_clipboard::clipboard_sequence,
+        midi_clipboard::read_clipboard_text,
+        midi_clipboard::write_clipboard_text,
         project_snapshot,
         workspace_snapshot,
         session::session_startup,
@@ -1512,6 +1524,16 @@ pub fn run() {
     ]);
     #[cfg(feature = "desktop-test")]
     let builder = builder.invoke_handler(tauri::generate_handler![
+        midi_clipboard::guitar_pro_copy_sequence,
+        gp_phrase::read_guitar_pro_phrase,
+        gp_phrase::read_guitar_pro_tempo,
+        gp_phrase::choose_guitar_pro_source_layout,
+        gp_phrase::copy_to_guitar_pro,
+        midi_clipboard::copy_midi_file,
+        midi_clipboard::read_midi_clipboard,
+        midi_clipboard::clipboard_sequence,
+        midi_clipboard::read_clipboard_text,
+        midi_clipboard::write_clipboard_text,
         project_snapshot,
         workspace_snapshot,
         session::session_startup,

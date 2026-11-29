@@ -16,6 +16,7 @@ import { projectGpDocument } from '../interchange/backing-projection';
 import { exportGpInterchange,loadInterchangeScore } from '../interchange/gp';
 import { useExportCoordinator } from './useExportCoordinator';
 import type { ExportNativeBridge } from './bridge';
+import { setPartialCapo } from '../editor/partial-capo';
 
 vi.mock('@tauri-apps/api/core',()=>({invoke:vi.fn(async()=>true)}));
 afterEach(()=>{cleanup();vi.restoreAllMocks();});
@@ -156,13 +157,15 @@ describe('the app asks before writing',()=>{
     await (await DocumentController.create(declined)).export();expect(declined.exportGp).not.toHaveBeenCalled();
   });
   it('the export dialog asks once, with the losses of the selected tracks, before the file is written',async()=>{
-    const score=music(),beat=score.tracks[0].staves[0].bars[0].voices[0].beats[1];
+    const score=music(),staff=score.tracks[0].staves[0],beat=staff.bars[0].voices[0].beats[1];
+    setPartialCapo(staff,{fret:2,strings:[4,5,6]});
     beat.whammyBarType=model.WhammyType.Custom;for(const point of longWhammy)beat.addWhammyBarPoint(new model.BendPoint(point.offset,point.value));score.finish(settings);
     const confirmExport=vi.fn(async(_detail?:{title:string;message:string})=>true),exportGp=vi.fn(async()=>true);
     const native={exportGp5:async()=>true} as unknown as ExportNativeBridge;
     const {result}=renderHook(()=>useExportCoordinator({revision:3,score,settings:defaultDocumentSettings(),currentSpeed:1,bridge:{confirmExport,readBackingAsset:vi.fn(),exportGp},native}));
     await act(async()=>{expect(await result.current.run({format:'gp',selection:{tracks:[0],range:null}})).toBe(true);});
     expect(confirmExport).toHaveBeenCalledTimes(1);expect(confirmExport.mock.calls[0][0]?.message).toMatch(/5-point whammy bar/);
+    expect(confirmExport.mock.calls[0][0]?.message).toContain('Guitar Pro 8.0.0 build 18 may change partial capo string positions and sounding pitches');
     expect(confirmExport.mock.invocationCallOrder[0]).toBeLessThan(exportGp.mock.invocationCallOrder[0]);
   });
   const carrierMessage='GP export supports an annotated empty carrier only with one existing plain quarter rhythm.';

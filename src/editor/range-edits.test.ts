@@ -4,6 +4,12 @@ import { music,target } from './fixtures';
 import { applyPitchTargets,applyRangeEdit } from './range-edits';
 import { captureNoteLinks } from './links';
 import { exportMidi } from '../export/midi';
+import { buildPlaybackPlan } from '../audio/plan';
+import { exportGpInterchange,loadInterchangeScore,restoreGpClipboardEffects } from '../interchange/gp';
+import { scoreFromJson } from '../model-clone';
+import { rhythmTicks } from './common';
+import { getLyricsSource,setLyricsSource } from './lyrics-source';
+import { tokenizeLyrics } from './lyrics';
 import type { MusicSelection } from './range-types';
 import type { PitchTarget } from './harmony-types';
 
@@ -48,6 +54,171 @@ it('keeps internal equal-pitch ties connected and rejects an invalid final pitch
   b.octave=10;b.tone=7;let before=fingerprint(score);expect(()=>applyRangeEdit(score,{type:'transposeSelection',selection:notes(at(),at(1)),semitones:1})).toThrow(/pitch/i);expect(fingerprint(score)).toBe(before);
   b.percussionArticulation=38;before=fingerprint(score);expect(()=>applyRangeEdit(score,{type:'transposeSelection',selection:notes(at(),at(1)),semitones:-1})).toThrow(/percussion/i);expect(fingerprint(score)).toBe(before);
 });
+const targetOfLane={track:0,staff:0,voice:0};
+it('transposes only the selected middle of a held note and keeps its syllable on its first piece',()=>{
+  const score=music(),track=score.tracks[0],first=beatAt(score).notes[0].realValue;
+  setLyricsSource(track,{visible:true,lines:[{startBar:0,text:'one two three four'}]},true);
+  const selection:MusicSelection={kind:'range',range:{
+    start:{bar:0,tick:240},end:{bar:0,tick:720},lanes:[targetOfLane],
+  }};
+  applyRangeEdit(score,{type:'transposeSelection',exactRange:true,semitones:2,selection});
+  const beats=track.staves[0].bars[0].voices[0].beats;
+  expect(beats.slice(0,4).map(beat=>[rhythmTicks(beat),beat.notes[0].realValue,beat.notes[0].isTieDestination]))
+    .toEqual([[240,first,false],[480,first+2,false],[240,first,false],[960,first,false]]);
+  expect(tokenizeLyrics(getLyricsSource(track)!.value.lines[0].text)).toEqual(['one','','','two','three','four']);
+});
+it.each(['bend','whammy'] as const)('transposes the exact middle of a note with a %s and keeps each piece’s contour',kind=>{
+  const score=music(),track=score.tracks[0],beat=beatAt(score),note=beat.notes[0],pitch=note.realValue,sign=kind==='bend'?1:-1;
+  const curve=kind==='bend'?[new model.BendPoint(0,0),new model.BendPoint(30,4),new model.BendPoint(30,4),new model.BendPoint(60,0)]:
+    [new model.BendPoint(0,0),new model.BendPoint(30,-4),new model.BendPoint(60,0)];
+  if(kind==='bend'){note.bendType=model.BendType.BendRelease;for(const p of curve)note.addBendPoint(p);}
+  else{beat.whammyBarType=model.WhammyType.Dip;for(const p of curve)beat.addWhammyBarPoint(p);}
+  setLyricsSource(track,{visible:true,lines:[{startBar:0,text:'one two three four'}]},true);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:240},end:{bar:0,tick:720},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'transposeSelection',exactRange:true,semitones:2,selection});
+  const rebuilt=scoreFromJson(model.JsonConverter.scoreToJson(score),new Settings());
+  const beats=rebuilt.tracks[0].staves[0].bars[0].voices[0].beats.slice(0,3);
+  const points=(beat:model.Beat)=>(kind==='bend'?beat.notes[0].bendPoints:beat.whammyBarPoints)?.filter((p,i,a)=>!i||p.offset!==a[i-1].offset).map(p=>[p.offset,Math.abs(p.value)]);
+  expect(beats.map(beat=>[rhythmTicks(beat),beat.notes[0].realValue,points(beat)])).toEqual([
+    [240,pitch,[[0,0],[60,2]]],[480,pitch+2,[[0,2],[30,4],[60,2]]],[240,pitch,[[0,2],[60,0]]],
+  ]);
+  const heard=buildPlaybackPlan(rebuilt,0).notes.slice(0,3);
+  expect(heard.map(n=>[n.startTick,n.endTick,n.key,n.pitch[0].semitones,n.pitch.at(-1)?.semitones])).toEqual([
+    [0,240,pitch,0,sign],[240,720,pitch+2,sign,sign],[720,960,pitch,sign,0],
+  ]);
+  expect(heard[1].pitch.some(p=>Math.abs(p.tick-480)<=1&&p.semitones===2*sign)).toBe(true);
+  expect(tokenizeLyrics(getLyricsSource(track)!.value.lines[0].text)).toEqual(['one','','','two','three','four']);
+});
+it.each(['trill','tremolo'] as const)('transposes selected %s attacks at exact pulse boundaries',kind=>{
+  const score=music(),beat=beatAt(score),note=beat.notes[0],base=note.realValue;
+  if(kind==='trill')Object.assign(note,{trillValue:base+2,trillSpeed:model.Duration.ThirtySecond});
+  else beat.tremoloPicking=Object.assign(new model.TremoloPickingEffect(),{marks:3});
+  const settings=new Settings();
+  const attacks=(part:model.Score)=>buildPlaybackPlan(part,0).notes
+    .filter(n=>n.startTick<960).map(n=>[n.startTick,n.endTick,n.key]);
+  const before=attacks(score);
+  expect(before).toEqual(Array.from({length:8},(_,i)=>[i*120,(i+1)*120,base+(kind==='trill'&&i%2?2:0)]));
+  const range={start:{bar:0,tick:60},end:{bar:0,tick:600},lanes:[targetOfLane]};
+  const unchanged=fingerprint(score);
+  expect(()=>applyRangeEdit(score,{type:'transposeSelection',exactRange:true,semitones:3,selection:{kind:'range',range}})).toThrow(kind==='trill'?/trilled/:/tremolo/);
+  expect(fingerprint(score)).toBe(unchanged);
+  applyRangeEdit(score,{type:'transposeSelection',exactRange:true,semitones:3,selection:{kind:'range',range:{...range,start:{bar:0,tick:120}}}});
+  const expected=before.map(([start,end,key])=>[start,end,key+(start>=120&&start<600?3:0)]);
+  expect(attacks(scoreFromJson(model.JsonConverter.scoreToJson(score),settings))).toEqual(expected);
+  const captured=loadInterchangeScore(exportGpInterchange(score,settings,true),settings);
+  restoreGpClipboardEffects(captured,settings);
+  expect(attacks(captured)).toEqual(expected);
+});
+it.each(['head','middle'] as const)('finds a string that can play both pitches of a transposed trill %s',part=>{
+  const score=music(),note=beatAt(score).notes[0];
+  const fromHead=part==='head';
+  Object.assign(note,{fret:fromHead?2:0,trillValue:fromHead?64:66,trillSpeed:model.Duration.ThirtySecond});
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:fromHead?0:120},end:{bar:0,tick:fromHead?240:360},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'transposeSelection',exactRange:true,semitones:-1,selection});
+  const fragment=beatAt(score,fromHead?0:1).notes[0];
+  expect(fragment).toMatchObject({string:5,trillValue:63});
+  expect(fragment.realValue).toBe(65);
+  expect(fragment.trillFret).toBe(4);
+});
+it.each([model.BrushType.BrushDown,model.BrushType.ArpeggioUp])('transposes the exact portion of a brush or arpeggio (%s) without moving delayed attacks',type=>{
+  const score=music(),track=score.tracks[0],beat=beatAt(score),settings=new Settings();
+  chord(score,3,5);chord(score,1,7);
+  beat.brushType=type;beat.brushDuration=480;
+  setLyricsSource(track,{visible:true,lines:[{startBar:0,text:'one two three four'}]},true);
+  const timing=(value:model.Score)=>buildPlaybackPlan(value,0).notes
+    .filter(n=>n.startTick<1920).map(n=>[n.startTick,n.endTick,n.key]).sort((a,b)=>a[0]-b[0]||a[2]-b[2]);
+  const before=timing(score),[first,second,third]=before.map(note=>note[2]);
+  expect(before.map(([tick])=>tick)).toEqual([0,240,480,960]);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:120},end:{bar:0,tick:720},lanes:[targetOfLane]}};
+  beat.brushDuration=482;
+  const unsupported=fingerprint(score);
+  expect(()=>applyRangeEdit(score,{type:'transposeSelection',exactRange:true,semitones:3,selection})).toThrow(/string attack timing/);
+  expect(fingerprint(score)).toBe(unsupported);
+  beat.brushDuration=480;
+  applyRangeEdit(score,{type:'transposeSelection',exactRange:true,semitones:3,selection});
+  const expected=[
+    [0,120,first],[120,720,first+3],[240,720,second+3],[480,720,third+3],
+    ...[first,second,third].sort((a,b)=>a-b).map(pitch=>[720,960,pitch]),before[3],
+  ];
+  expect(timing(scoreFromJson(model.JsonConverter.scoreToJson(score),settings))).toEqual(expected);
+  expect(timing(loadInterchangeScore(exportGpInterchange(score,settings),settings))).toEqual(expected);
+  expect(tokenizeLyrics(getLyricsSource(track)!.value.lines[0].text)).toEqual(['one','','','','','two','three','four']);
+});
+it('preserves explicit attack order when transposing the head of a brush onto different strings',()=>{
+  const score=music(),beat=beatAt(score);
+  beat.notes[0].string=1;
+  chord(score,3);chord(score,5);
+  beat.brushType=model.BrushType.BrushDown;beat.brushDuration=480;
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick:720},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'transposeSelection',exactRange:true,semitones:-2,selection});
+  const beats=score.tracks[0].staves[0].bars[0].voices[0].beats;
+  expect(beats.slice(0,4).map(part=>[part.brushType,part.notes.filter(note=>!note.isTieDestination).map(note=>note.string)]))
+    .toEqual([[model.BrushType.None,[1]],[model.BrushType.None,[2]],[model.BrushType.None,[4]],[model.BrushType.None,[1,3,5]]]);
+  const timing=buildPlaybackPlan(score,0).notes.filter(note=>note.startTick<960).map(note=>[note.startTick,note.endTick,note.key]);
+  expect(timing).toEqual([[0,720,41],[240,720,48],[480,720,57],[720,960,43],[720,960,50],[720,960,59]]);
+});
+it('rejects an unsupported edge or unreachable transposition without changing the original score',()=>{
+  const score=music(),selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:480},end:{bar:0,tick:960},lanes:[targetOfLane]}};
+  const fingerprintBefore=fingerprint(score);
+  expect(()=>applyRangeEdit(score,{type:'transposeSelection',selection,semitones:127,exactRange:true})).toThrow(/pitch/);
+  expect(fingerprint(score)).toBe(fingerprintBefore);
+  beatAt(score).notes[0].isDead=true;
+  const dead=fingerprint(score);
+  expect(()=>applyRangeEdit(score,{type:'transposeSelection',selection,semitones:1,exactRange:true})).toThrow(/whole beats/i);
+  expect(fingerprint(score)).toBe(dead);
+  const bent=music(),note=beatAt(bent).notes[0];
+  note.bendType=model.BendType.Bend;note.bendStyle=model.BendStyle.Fast;
+  note.addBendPoint(new model.BendPoint(0,0));note.addBendPoint(new model.BendPoint(60,4));
+  const beforeBend=fingerprint(bent);
+  expect(()=>applyRangeEdit(bent,{type:'transposeSelection',selection,semitones:1,exactRange:true})).toThrow(/bent note/);
+  expect(fingerprint(bent)).toBe(beforeBend);
+});
+it('unties at an interior range start and keeps the ties between written pieces on either side',()=>{
+  const score=music(),track=score.tracks[0],voice=track.staves[0].bars[0].voices[0],first=voice.beats[0];
+  first.duration=model.Duration.Whole;voice.beats=[first];
+  setLyricsSource(track,{visible:true,lines:[{startBar:0,text:'one two three'}]},true);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:1680},end:{bar:0,tick:3800},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'setSelectionTies',selection,tied:false,exactRange:true});
+  expect(voice.beats.map(beat=>[rhythmTicks(beat),beat.notes[0].isTieDestination])).toEqual([[1440,false],[240,true],[1920,false],[240,true]]);
+  expect(new Set(voice.beats.flatMap(beat=>beat.notes.map(note=>note.realValue))).size).toBe(1);
+  expect(tokenizeLyrics(getLyricsSource(track)!.value.lines[0].text)).toEqual(['one','','','','two','three']);
+});
+it('unties original written attacks inside the range without splitting the note at its end',()=>{
+  const score=music(),voice=score.tracks[0].staves[0].bars[0].voices[0];
+  tie(voice.beats[0].notes[0],voice.beats[1].notes[0]);
+  tie(voice.beats[1].notes[0],voice.beats[2].notes[0]);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick:1440},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'setSelectionTies',selection,tied:false,exactRange:true});
+  expect(voice.beats.map(beat=>[rhythmTicks(beat),beat.notes[0].isTieDestination])).toEqual([[960,false],[960,false],[960,true],[960,false]]);
+});
+it('ties a written attack in a partial range without splitting its matching-pitch sustain',()=>{
+  const score=music(),voice=score.tracks[0].staves[0].bars[0].voices[0];
+  voice.beats[1].duration=model.Duration.Half;voice.beats.pop();
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:480},end:{bar:0,tick:1440},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'setSelectionTies',selection,tied:true,exactRange:true});
+  const [origin,destination,later]=voice.beats.map(beat=>beat.notes[0]);
+  expect(voice.beats.map(beat=>rhythmTicks(beat))).toEqual([960,1920,960]);
+  expect(origin.tieDestination).toBe(destination);expect(destination.tieOrigin).toBe(origin);expect(later.isTieDestination).toBe(false);
+});
+it('ties a selected prefix to the earlier fret and preserves its unselected pitch and lyric placement',()=>{
+  const score=music(),track=score.tracks[0],voice=track.staves[0].bars[0].voices[0];
+  voice.beats[1].duration=model.Duration.Half;voice.beats[1].notes[0].fret=5;voice.beats.pop();
+  setLyricsSource(track,{visible:true,lines:[{startBar:0,text:'one two three'}]},true);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:960},end:{bar:0,tick:2640},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'tieSelectionToEarlierPitch',selection,exactRange:true});
+  expect(voice.beats.map(beat=>[rhythmTicks(beat),beat.notes[0].fret,beat.notes[0].isTieDestination]))
+    .toEqual([[960,3,false],[1440,3,true],[240,3,true],[240,5,false],[960,3,false]]);
+  expect(voice.beats[2].notes[0].tieDestination).toBeNull();
+  expect(tokenizeLyrics(getLyricsSource(track)!.value.lines[0].text)).toEqual(['one','two','','','three']);
+});
+it('refuses an exact retuning tie at an unwritable edge without mutating the original',()=>{
+  const score=music(),voice=score.tracks[0].staves[0].bars[0].voices[0];
+  voice.beats[1].notes[0].fret=5;
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:960},end:{bar:0,tick:1250},lanes:[targetOfLane]}};
+  const before=fingerprint(score);
+  expect(()=>applyRangeEdit(score,{type:'tieSelectionToEarlierPitch',selection,exactRange:true})).toThrow(/exact written length/);
+  expect(fingerprint(score)).toBe(before);
+});
 it('prefers fret transposition and uses collision-free fallback without changing bend intervals',()=>{
   const score=music(),a=beatAt(score).notes[0];a.string=1;a.fret=5;a.dynamics=3;a.addBendPoint(new model.BendPoint(0,0));a.addBendPoint(new model.BendPoint(60,4));const points=a.bendPoints;
   applyRangeEdit(score,{type:'transposeSelection',selection:notes(at()),semitones:1});expect(a).toMatchObject({string:1,fret:6,dynamics:3});expect(a.realValue).toBe(46);expect(a.bendPoints).toBe(points);
@@ -75,6 +246,92 @@ it('moves an internally linked passage together and locks it during re-fingering
   const score=music(),a=beatAt(score).notes[0],b=beatAt(score,1).notes[0];for(const note of [a,b]){note.string=1;note.fret=5;}tie(a,b);
   applyRangeEdit(score,{type:'moveSelectionStrings',selection:notes(at(),at(1)),direction:'higher'});expect([a.string,b.string]).toEqual([2,2]);expect(a.tieDestination).toBe(b);
   applyRangeEdit(score,{type:'refingerSelection',selection:notes(at(),at(1)),maxFret:24});expect([a.string,b.string]).toEqual([2,2]);expect([a.realValue,b.realValue]).toEqual([45,45]);
+});
+it('moves only the exact written interval onto the adjacent lower string and preserves its pitch',()=>{
+  const score=music(),track=score.tracks[0],first=beatAt(score).notes[0],pitch=first.realValue;
+  setLyricsSource(track,{visible:true,lines:[{startBar:0,text:'one two three four'}]},true);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:240},end:{bar:0,tick:720},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'moveSelectionStrings',selection,direction:'lower',exactRange:true});
+  const beats=track.staves[0].bars[0].voices[0].beats.slice(0,4);
+  expect(beats.map(beat=>[rhythmTicks(beat),beat.notes[0].string,beat.notes[0].fret,beat.notes[0].realValue,beat.notes[0].isTieDestination]))
+    .toEqual([[240,6,3,pitch,false],[480,5,8,pitch,false],[240,6,3,pitch,false],[960,6,3,pitch,false]]);
+  expect(tokenizeLyrics(getLyricsSource(track)!.value.lines[0].text)).toEqual(['one','','','two','three','four']);
+});
+it('keeps ties inside a moved interval and refuses to break a pre-existing tie outside it',()=>{
+  const score=music(),voice=score.tracks[0].staves[0].bars[0].voices[0];
+  voice.beats[0].duration=model.Duration.Whole;voice.beats.splice(1);
+  const range:MusicSelection={kind:'range',range:{start:{bar:0,tick:480},end:{bar:0,tick:2160},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'moveSelectionStrings',selection:range,direction:'lower',exactRange:true});
+  expect(voice.beats.slice(0,3).map(beat=>[rhythmTicks(beat),beat.notes[0].string,beat.notes[0].isTieDestination]))
+    .toEqual([[480,6,false],[1440,5,false],[240,5,true]]);
+  const tail=voice.beats.slice(3);
+  expect(tail.reduce((total,beat)=>total+rhythmTicks(beat),0)).toBe(1680);
+  expect(tail.map(beat=>[beat.notes[0].string,beat.notes[0].isTieDestination])).toEqual(tail.map((_,index)=>[6,index>0]));
+
+  const linked=music(),origin=beatAt(linked).notes[0],later=beatAt(linked,1).notes[0];
+  tie(origin,later);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:960},end:{bar:0,tick:1440},lanes:[targetOfLane]}};
+  const before=fingerprint(linked);
+  expect(()=>applyRangeEdit(linked,{type:'moveSelectionStrings',selection,direction:'lower',exactRange:true})).toThrow(/linked note outside/i);
+  expect(fingerprint(linked)).toBe(before);
+});
+it('refingers only the selected part of a held note and retains ties between its written pieces',()=>{
+  const score=music(),track=score.tracks[0],voice=track.staves[0].bars[0].voices[0],first=beatAt(score).notes[0];
+  first.string=5;first.fret=7;const pitch=first.realValue;
+  voice.beats[0].duration=model.Duration.Whole;voice.beats.splice(1);
+  setLyricsSource(track,{visible:true,lines:[{startBar:0,text:'one two'}]},true);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:480},end:{bar:0,tick:2160},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'refingerSelection',selection,maxFret:5,exactRange:true});
+  expect(voice.beats.slice(0,3).map(beat=>[rhythmTicks(beat),beat.notes[0].string,beat.notes[0].fret,beat.notes[0].realValue,beat.notes[0].isTieDestination]))
+    .toEqual([[480,5,7,pitch,false],[1440,6,2,pitch,false],[240,6,2,pitch,true]]);
+  const tail=voice.beats.slice(3);
+  expect(tail.reduce((total,beat)=>total+rhythmTicks(beat),0)).toBe(1680);
+  expect(tail.map(beat=>[beat.notes[0].string,beat.notes[0].fret,beat.notes[0].realValue,beat.lyrics?.[0]??'']))
+    .toEqual(tail.map(()=>[5,7,pitch,'']));
+  expect(getLyricsSource(track)!.value.lines[0].text).toMatch(/^one\b/);
+});
+it('keeps an original tie when refingering a subdivided selection and refuses impossible fingerings atomically',()=>{
+  const score=music(),first=beatAt(score).notes[0],later=beatAt(score,1).notes[0];
+  for(const note of [first,later]){note.string=5;note.fret=7;}
+  tie(first,later);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:960},end:{bar:0,tick:1680},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'refingerSelection',selection,maxFret:5,exactRange:true});
+  const beats=score.tracks[0].staves[0].bars[0].voices[0].beats;
+  expect(beats.slice(1,3).map(beat=>[beat.notes[0].string,beat.notes[0].fret,beat.notes[0].isTieDestination])).toEqual([[5,7,true],[5,7,true]]);
+
+  const impossible=music(),note=beatAt(impossible,1).notes[0];note.string=5;note.fret=7;
+  const before=fingerprint(impossible);
+  expect(()=>applyRangeEdit(impossible,{type:'refingerSelection',selection,maxFret:1,exactRange:true})).toThrow(/No playable fingering/);
+  expect(fingerprint(impossible)).toBe(before);
+});
+it.each([['letRing','isLetRing'],['palmMute','isPalmMute']] as const)('changes %s only on the selected string and written interval', (kind,field)=>{
+  for(const enabled of [true,false]){
+    const score=music(),track=score.tracks[0],first=beatAt(score).notes[0],other=chord(score);
+    first[field]=!enabled;other[field]=!enabled;
+    setLyricsSource(track,{visible:true,lines:[{startBar:0,text:'one two three four'}]},true);
+    const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:240},end:{bar:0,tick:720},lanes:[targetOfLane]}};
+    applyRangeEdit(score,{type:'setSelectionSustain',selection,strings:[first.string],kind,enabled,exactRange:true});
+    const beats=track.staves[0].bars[0].voices[0].beats.slice(0,3);
+    expect(beats.map(beat=>[rhythmTicks(beat),...beat.notes.map(note=>[note.realValue,note[field],note.isTieDestination])])).toEqual([
+      [240,[first.realValue,!enabled,false],[other.realValue,!enabled,false]],
+      [480,[first.realValue,enabled,false],[other.realValue,!enabled,true]],
+      [240,[first.realValue,!enabled,false],[other.realValue,!enabled,true]],
+    ]);
+    expect(tokenizeLyrics(getLyricsSource(track)!.value.lines[0].text)).toEqual(['one','','','two','three','four']);
+  }
+});
+it('keeps ties that write the selected sustain and refuses to change a genuine tie across its edge',()=>{
+  const score=music(),voice=score.tracks[0].staves[0].bars[0].voices[0];
+  voice.beats[0].duration=model.Duration.Whole;voice.beats.splice(1);
+  const range:MusicSelection={kind:'range',range:{start:{bar:0,tick:480},end:{bar:0,tick:2160},lanes:[targetOfLane]}};
+  applyRangeEdit(score,{type:'setSelectionSustain',selection:range,strings:[6],kind:'palmMute',enabled:true,exactRange:true});
+  expect(voice.beats.slice(0,4).map(beat=>[beat.notes[0].isPalmMute,beat.notes[0].isTieDestination])).toEqual([[false,false],[true,false],[true,true],[false,false]]);
+
+  const linked=music();tie(beatAt(linked).notes[0],beatAt(linked,1).notes[0]);
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:960},end:{bar:0,tick:1440},lanes:[targetOfLane]}};
+  const before=fingerprint(linked);
+  expect(()=>applyRangeEdit(linked,{type:'setSelectionSustain',selection,strings:[6],kind:'palmMute',enabled:true,exactRange:true})).toThrow(/tie outside the selection/i);
+  expect(fingerprint(linked)).toBe(before);
 });
 it('rejects impossible natural harmonics, invalid trills and non-stringed sustain lanes without mutation',()=>{
   const score=music(),a=beatAt(score).notes[0];a.string=1;a.fret=12;a.harmonicType=model.HarmonicType.Natural;a.harmonicValue=12;

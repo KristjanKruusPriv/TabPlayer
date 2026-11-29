@@ -110,7 +110,7 @@ export async function runInstrumentEntryAcceptance({buildPath}={}){
     assert.deepEqual(await record(),final,'Export never edits');step('Exported GP reads back every entered and deleted note',{exportPath,sha256:hashFile(exportPath)});
 
     // Edit mode off: the view is read-only again.
-    await view().getByRole('checkbox',{name:'Click to edit notes',exact:true}).uncheck();await view().getByRole('img',{name:'Drum kit',exact:true}).waitFor();
+    await view().getByRole('checkbox',{name:'Click to edit notes',exact:true}).uncheck();await view().getByRole('group',{name:'Drum kit',exact:true}).waitFor();
     assert.equal(await view().locator('[data-entry-target]').count(),0);assert.deepEqual(await record(),final);step('Turning edit mode off restores the read-only view',{});
     healthy();
   }catch(error){failure=error;result.error={message:String(error),stack:error.stack};if(page)try{await page.screenshot({path:resolve(paths.results,'failure.png')});}catch{}}

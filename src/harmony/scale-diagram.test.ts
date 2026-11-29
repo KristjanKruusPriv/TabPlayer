@@ -1,10 +1,11 @@
 import { describe,expect,it } from 'vitest';
 import { model,Settings } from '@coderline/alphatab';
-import { strFromU8,unzipSync } from 'fflate';
+import { strFromU8,strToU8,unzipSync,zipSync } from 'fflate';
 import { blankProject } from '../project';
 import { buildDocument,exportGp,previewEdit } from '../engine';
 import { validateParityCommand } from '../parity-commands';
 import { copyGpInterchangeSource,loadInterchangeScore } from '../interchange/gp';
+import { gpLosses } from '../interchange/gp-losses';
 import { scoreFromJson } from '../model-clone';
 import { selectScore } from '../export/selection';
 import { music,noteAt,target } from '../editor/fixtures';
@@ -117,8 +118,42 @@ describe('scale diagrams in GP export',()=>{
     applyScaleDiagramEdit(score,command(diagram()));applyScaleDiagramEdit(score,command(second,{...target,bar:2,beat:3}));
     const {reopened,gpif}=pack(score);
     expect(gpif).toContain('TabPlayerScaleDiagrams');
+    const xml=new DOMParser().parseFromString(gpif,'application/xml');
+    const native=[...xml.querySelectorAll('Tracks > Track > Automations > Automation')].filter(item=>item.querySelector('Type')?.textContent==='Diagram');
+    expect(native.map(item=>[item.querySelector('Bar')?.textContent,item.querySelector('Position')?.textContent])).toEqual([['0','0'],['2','0.75']]);
+    expect(native[0].querySelector('Diagram')?.getAttribute('baseFret')).toBe('5');
+    expect(native[0].querySelector('Mark')?.getAttribute('fret')).toBe('1');
+    expect(gpif).toContain('<Title><![CDATA[Quotes "&" <b>]]></Title>');
+    expect(gpif).toContain('<Text><![CDATA[a&b]]></Text>');
     expect(getScaleDiagram(beatAt(reopened))).toEqual(diagram());expect(getScaleDiagram(beatAt(reopened,2,3))).toEqual(second);
     expect(listScaleDiagrams(reopened).map(item=>item.target.bar)).toEqual([0,2]);
+  });
+  it('reads a native diagram automation at its written beat, including an open string',()=>{
+    const entries=unzipSync(exportGp(music())),path='Content/score.gpif';
+    const native='<Automation><Type>Diagram</Type><Linear>false</Linear><Bar>1</Bar><Position>0.5</Position><Visible>true</Visible><Value>'+
+      '<Diagram stringCount="6" fretCount="5" baseFret="0"><Title>Later beat open mark</Title><Orientation>Vertical</Orientation><Marks>'+
+      '<Mark fret="0" string="5"><Text>E</Text><Shape>Circle</Shape><TextColor>255 255 255</TextColor><BackgroundColor>0 0 0</BackgroundColor></Mark>'+
+      '<Mark fret="3" string="3"><Shape>Cross</Shape><TextColor>255 255 255</TextColor><BackgroundColor>237 116 116</BackgroundColor></Mark>'+
+      '</Marks></Diagram></Value></Automation>';
+    entries[path]=strToU8(strFromU8(entries[path]).replace('</Automations></Track>',`${native}</Automations></Track>`));
+    expect(strFromU8(entries[path])).toContain('<Type>Diagram</Type>');
+    const reopened=loadInterchangeScore(zipSync(entries),new Settings());
+    expect(listScaleDiagrams(reopened)).toEqual([{target:{...target,bar:1,beat:2},diagram:{name:'Later beat open mark',strings:6,frets:5,firstFret:1,
+      orientation:'vertical',showFretMarkers:false,marks:[newMark(6,0,'circle','#000000','E'),newMark(4,3,'cross','#ed7474')]}}]);
+  });
+  it('preserves and reports a diagram whose voice cannot be identified by a native track automation',()=>{
+    const score=music();
+    for(const bar of score.tracks[0].staves[0].bars){
+      const voice=new model.Voice(),beat=new model.Beat(),note=new model.Note();
+      note.string=1;note.fret=2;beat.addNote(note);voice.addBeat(beat);bar.addVoice(voice);
+    }
+    score.finish(new Settings());
+    const placement={...target,voice:1};
+    applyScaleDiagramEdit(score,command(diagram(),placement));
+    const {reopened,gpif}=pack(score);
+    expect(gpif).not.toContain('<Type>Diagram</Type>');
+    expect(listScaleDiagrams(reopened)).toEqual([{target:placement,diagram:diagram()}]);
+    expect(gpLosses(score)).toContain('1 scale diagram is written only for TabPlayer (first at track 1, bar 1, beat 1)');
   });
   it('is byte-identical on a second export and reaches a third generation unchanged',()=>{
     const score=music();applyScaleDiagramEdit(score,command(diagram()));

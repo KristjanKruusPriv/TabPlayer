@@ -30,3 +30,12 @@ rect.entry-target[aria-disabled="true"]:hover{fill:transparent}
 .piano-key.selectable{cursor:pointer;outline:none}.piano-key.selectable:hover>.key-area{fill:#b8e45f33}.piano-key.selectable:focus-visible>.key-area{stroke:#7fb2ff;stroke-width:2}
 
 .instrument-settings-note{font-size:11px;color:var(--tp-muted,#9aa);max-width:36ch}
+.instrument-scale-controls{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-bottom:4px;font-size:11px}
+.instrument-scale-controls button{font-size:11px;padding:2px 6px}
+.instrument-scale-dot{fill:var(--tp-focus,#7fb2ff);stroke:#17202d;stroke-width:1;pointer-events:none}
+.instrument-scale-dot[data-root]{fill:#17202d;stroke:var(--tp-focus,#7fb2ff);stroke-width:1.3}
+.drum-piece[data-pick],.percussion-item[data-pick],.percussion-pad[data-pick]{cursor:pointer;outline:none}
+.instrument-drums svg[role="group"] .drum-piece:not(.entry-target):not([data-pick])>.drum-area{pointer-events:none}
+.drum-piece[data-pick]:hover>.drum-area{fill:#b8e45f33}
+.drum-piece[data-pick]:focus-visible>.drum-area{stroke:var(--tp-focus);stroke-width:2}
+.percussion-item[data-pick]:focus-visible,.percussion-pad[data-pick]:focus-visible{outline:2px solid var(--tp-focus);outline-offset:-2px}

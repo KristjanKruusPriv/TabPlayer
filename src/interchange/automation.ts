@@ -49,6 +49,23 @@ export function gpControllerEvents(score:model.Score,bars:readonly PerformedBar[
 }
 
 export const isGpMixAutomation=(automation:model.Automation)=>automation.type===model.AutomationType.Volume||automation.type===model.AutomationType.Balance;
+export const isGpSoundAutomation=(automation:model.Automation)=>!automation.syncPointValue&&(automation.type===model.AutomationType.Instrument||automation.type===model.AutomationType.Bank);
+
+/** The GP reader puts track-wide Sound changes on the first beat regardless of Position. */
+export function placeGpSoundChanges(score:model.Score,positionsInQuarters:boolean):void {
+  for(const track of score.tracks)for(const bar of track.staves[0]?.bars??[]){
+    const barBeats=bar.voices[0]?.beats??[],first=barBeats[0];
+    if(!first?.automations.some(change=>change.ratioPosition>0))continue;
+    const duration=bar.masterBar.calculateDuration(false);
+    first.automations=first.automations.filter(change=>{
+      if(change.ratioPosition<=0||!isGpSoundAutomation(change))return true;
+      if(positionsInQuarters)change.ratioPosition=change.ratioPosition*960/duration;
+      const beat=barBeats.find(beat=>!beat.isEmpty&&beat.graceType===model.GraceType.None&&Math.abs(beat.displayStart/duration-change.ratioPosition)<0.000001);
+      if(!beat||beat===first)return true;
+      beat.automations.push(change);return false;
+    });
+  }
+}
 
 /** One track-wide stream; identical mirrored staff/voice events have one owner. */
 export function trackMixAutomations(track:model.Track):{bar:number;automation:model.Automation}[] {

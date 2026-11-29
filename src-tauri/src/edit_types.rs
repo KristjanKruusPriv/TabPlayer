@@ -1,7 +1,9 @@
 use crate::engraving::{EngravingOverrides, PageLayout};
 use crate::harmony::{HarmonyChord, HarmonyInterval, ScaleDiagram};
 use crate::project::BeatTarget;
-use crate::settings::{BackingSettings, ChannelMix, MasterSettings, PrintLayout, TrackSound};
+use crate::settings::{
+    BackingSettings, ChannelMix, DrumMapRef, MasterSettings, PrintLayout, TrackSound,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -288,11 +290,87 @@ pub struct ClipboardLink {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipboardExit {
+    pub from: u32,
+    pub kind: ClipboardLinkKind,
+    #[serde(deserialize_with = "required_nullable")]
+    pub slide_out_type: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipboardGpChordPitch {
+    pub step: String,
+    pub accidental: String,
+}
+
+impl ClipboardGpChordPitch {
+    fn valid(&self) -> bool {
+        matches!(self.step.as_str(), "C" | "D" | "E" | "F" | "G" | "A" | "B")
+            && matches!(self.accidental.as_str(), "Flat" | "Natural" | "Sharp")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClipboardGpChordDegree {
+    pub interval: String,
+    pub alteration: String,
+    pub omitted: String,
+}
+
+impl ClipboardGpChordDegree {
+    fn valid(&self) -> bool {
+        matches!(self.omitted.as_str(), "true" | "false")
+            && matches!(
+                (self.interval.as_str(), self.alteration.as_str()),
+                ("Second" | "Sixth", "Major")
+                    | ("Third", "Major" | "Minor")
+                    | ("Fourth", "Perfect")
+                    | ("Seventh", "Major" | "Minor" | "Diminished")
+                    | (
+                        "Fifth" | "Ninth" | "Eleventh" | "Thirteenth",
+                        "Diminished" | "Perfect" | "Augmented"
+                    )
+            )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "name", content = "attributes", deny_unknown_fields)]
+pub enum ClipboardGpChordTheory {
+    KeyNote(ClipboardGpChordPitch),
+    BassNote(ClipboardGpChordPitch),
+    Degree(ClipboardGpChordDegree),
+}
+
+fn valid_clipboard_gp_theory(parts: &[ClipboardGpChordTheory]) -> bool {
+    if parts.len() > 11 || !matches!(parts.first(), Some(ClipboardGpChordTheory::KeyNote(_))) {
+        return false;
+    }
+    let mut degrees = HashSet::new();
+    parts.iter().enumerate().all(|(index, part)| match part {
+        ClipboardGpChordTheory::KeyNote(note) => index == 0 && note.valid(),
+        ClipboardGpChordTheory::BassNote(note) => index == 1 && note.valid(),
+        ClipboardGpChordTheory::Degree(degree) => {
+            degree.valid() && degrees.insert(degree.interval.as_str())
+        }
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ClipboardHarmony {
     pub track: u32,
     pub staff: u32,
     pub chord_id: String,
     pub chord: HarmonyChord,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub gp_theory: Option<Vec<ClipboardGpChordTheory>>,
 }
 
 /// Notes of a phrase clip that carry on a held note across a clip edge, by clip note ID: `continues` were tied from a
@@ -321,6 +399,20 @@ impl ClipboardHeld {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipboardGpSounds {
+    pub track: u32,
+    pub xml: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClipboardScaleDiagram {
+    pub target: BeatTarget,
+    pub diagram: ScaleDiagram,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MusicClip {
     pub format: String,
     pub version: u32,
@@ -341,6 +433,24 @@ pub struct MusicClip {
         skip_serializing_if = "Option::is_none"
     )]
     pub held: Option<ClipboardHeld>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub exits: Option<Vec<ClipboardExit>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub gp_sounds: Option<Vec<ClipboardGpSounds>>,
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub scale_diagrams: Option<Vec<ClipboardScaleDiagram>>,
 }
 
 impl MusicClip {
@@ -378,6 +488,22 @@ impl MusicClip {
         if let Some(held) = &self.held {
             held.validate()?;
         }
+        if let Some(exits) = &self.exits {
+            let mut seen = HashSet::new();
+            if self.kind != ClipboardKind::Phrase
+                || exits.is_empty()
+                || exits.len() > 100_000
+                || exits.iter().any(|exit| {
+                    !matches!(
+                        (&exit.kind, exit.slide_out_type),
+                        (ClipboardLinkKind::Slide, Some(1 | 2))
+                            | (ClipboardLinkKind::HammerPull, None)
+                    ) || !seen.insert((exit.from, &exit.kind))
+                })
+            {
+                return Err("Invalid clipboard phrase exit.".into());
+            }
+        }
         if let Some(harmony) = &self.harmony {
             let mut records = HashSet::new();
             for record in harmony {
@@ -389,6 +515,44 @@ impl MusicClip {
                     );
                 }
                 record.chord.validate()?;
+                if let Some(theory) = &record.gp_theory {
+                    if record.chord.recipe.is_some() || !valid_clipboard_gp_theory(theory) {
+                        return Err("Invalid Guitar Pro clipboard chord theory.".into());
+                    }
+                }
+            }
+        }
+        if let Some(sounds) = &self.gp_sounds {
+            let mut tracks = HashSet::new();
+            let mut bytes = 0_usize;
+            if self.kind != ClipboardKind::Bars
+                || self.mode != ClipboardMode::MultiTrack
+                || sounds.is_empty()
+                || sounds.iter().any(|sound| {
+                    bytes = bytes.saturating_add(sound.xml.len());
+                    sound.xml.is_empty() || bytes > 4_000_000 || !tracks.insert(sound.track)
+                })
+            {
+                return Err("Invalid Guitar Pro clipboard sounds.".into());
+            }
+        }
+        if let Some(diagrams) = &self.scale_diagrams {
+            if diagrams.is_empty() || diagrams.len() > 100_000 {
+                return Err("Invalid clipboard scale diagrams.".into());
+            }
+            let mut seen = HashSet::new();
+            for placement in diagrams {
+                let target = &placement.target;
+                if !seen.insert((
+                    target.track,
+                    target.staff,
+                    target.bar,
+                    target.voice,
+                    target.beat,
+                )) {
+                    return Err("Clipboard scale diagram targets must be distinct.".into());
+                }
+                placement.diagram.validate()?;
             }
         }
         Ok(())
@@ -608,6 +772,7 @@ impl MusicClip {
             self.links.clear();
             self.harmony = None;
             self.held = None;
+            self.exits = None;
             self.version = 1;
         }
     }
@@ -1272,27 +1437,87 @@ pub enum EditCommand {
     EraseSelection {
         selection: MusicSelection,
     },
-    /// Cuts a range whose edge falls inside a held beat: the beat is split at the edge, the selected time becomes rests.
+    /// Cuts a range of time or complete measures, leaving rests in the selected time.
     CutSelection {
         selection: MusicSelection,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        split_all_voices: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        preserve_tremolo: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        preserve_staccato: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        preserve_rasgueado: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        preserve_dead_slap: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        preserve_brush: Option<bool>,
     },
     TransposeSelection {
         selection: MusicSelection,
         semitones: i32,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        exact_range: Option<bool>,
     },
     MoveSelectionStrings {
         selection: MusicSelection,
         direction: StringMoveDirection,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        exact_range: Option<bool>,
     },
     RefingerSelection {
         selection: MusicSelection,
         max_fret: u32,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        exact_range: Option<bool>,
     },
     SetSelectionSustain {
         selection: MusicSelection,
         strings: Vec<u32>,
         kind: SustainKind,
         enabled: bool,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        exact_range: Option<bool>,
     },
     SetSelectionStrokes {
         selection: MusicSelection,
@@ -1302,15 +1527,57 @@ pub enum EditCommand {
     SetSelectionTies {
         selection: MusicSelection,
         tied: bool,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        exact_range: Option<bool>,
     },
     /// Ties each selected guitar or bass note to the nearest earlier note on its string and
     /// gives it that note's fret. The origin search and refusals are those of a plain tie.
     TieSelectionToEarlierPitch {
         selection: MusicSelection,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        exact_range: Option<bool>,
     },
     PasteMusic {
         clip: MusicClip,
         options: PasteOptions,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        preserve_dead_slap: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        fit_trills: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        restore_tempo_ramp: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        preserve_tempo_prefix: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        native_tempo_ramp: Option<bool>,
     },
     ImportTracks {
         clip: MusicClip,
@@ -1488,6 +1755,12 @@ pub enum EditCommand {
     RemapPercussion {
         track: u32,
         map: Vec<(u32, Option<u32>)>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            deserialize_with = "present_nullable"
+        )]
+        drum_map: Option<Option<DrumMapRef>>,
     },
     RemoveNoteByIndex {
         target: BeatTarget,
@@ -1986,7 +2259,7 @@ impl EditCommand {
                     return Err("Tempo replacement needs ordered distinct ratio points starting at bar 0 ratio 0.".into());
                 }
             }
-            Self::RemapPercussion { map, .. } => {
+            Self::RemapPercussion { map, drum_map, .. } => {
                 if map.is_empty()
                     || map.len() > 128
                     || map
@@ -1995,6 +2268,9 @@ impl EditCommand {
                     || map.windows(2).any(|pair| pair[0].0 >= pair[1].0)
                 {
                     return Err("Percussion remap needs 1 to 128 ordered distinct mappings.".into());
+                }
+                if let Some(Some(drum_map)) = drum_map {
+                    drum_map.validate()?;
                 }
             }
             Self::SetHarmonyChord {
@@ -2020,25 +2296,106 @@ impl EditCommand {
                     );
                 }
             }
-            Self::PasteMusic { clip, options } => {
+            Self::PasteMusic {
+                clip,
+                options,
+                preserve_dead_slap,
+                fit_trills,
+                restore_tempo_ramp,
+                preserve_tempo_prefix,
+                native_tempo_ramp,
+            } => {
                 clip.validate()?;
                 options.validate()?;
+                if preserve_dead_slap.is_some()
+                    && (*preserve_dead_slap != Some(true) || clip.kind != ClipboardKind::Phrase)
+                {
+                    return Err(
+                        "The preserveDeadSlap flag is true and only applies to phrase pastes."
+                            .into(),
+                    );
+                }
+                if *fit_trills == Some(false) {
+                    return Err("The fitTrills flag of a paste is true or absent.".into());
+                }
+                if *restore_tempo_ramp == Some(false) {
+                    return Err("The restoreTempoRamp flag of a paste is true or absent.".into());
+                }
+                if preserve_tempo_prefix.is_some()
+                    && (*preserve_tempo_prefix != Some(true)
+                        || *restore_tempo_ramp != Some(true)
+                        || clip.kind != ClipboardKind::Bars
+                        || clip.mode != ClipboardMode::MultiTrack
+                        || !options.filters.master_automations)
+                {
+                    return Err("Preserving the tempo prefix requires a tempo-restoring multitrack bar paste.".into());
+                }
+                if native_tempo_ramp.is_some()
+                    && (*native_tempo_ramp != Some(true) || *preserve_tempo_prefix != Some(true))
+                {
+                    return Err("Native tempo ramps require preserving the tempo prefix.".into());
+                }
             }
             Self::ImportTracks { clip, .. } => {
                 clip.validate()?;
             }
             Self::EraseSelection { selection }
-            | Self::CutSelection { selection }
+            | Self::CutSelection { selection, .. }
             | Self::TransposeSelection { selection, .. }
             | Self::MoveSelectionStrings { selection, .. }
             | Self::RefingerSelection { selection, .. }
             | Self::SetSelectionSustain { selection, .. }
             | Self::SetSelectionStrokes { selection, .. }
             | Self::SetSelectionTies { selection, .. }
-            | Self::TieSelectionToEarlierPitch { selection } => {
+            | Self::TieSelectionToEarlierPitch { selection, .. } => {
                 selection.validate()?;
                 match self {
-                    Self::CutSelection { selection }
+                    Self::CutSelection {
+                        split_all_voices: Some(false),
+                        ..
+                    } => {
+                        return Err("The splitAllVoices flag of a cut is true or absent.".into());
+                    }
+                    Self::CutSelection {
+                        preserve_tremolo: Some(false),
+                        ..
+                    } => {
+                        return Err("The preserveTremolo flag of a cut is true or absent.".into());
+                    }
+                    Self::CutSelection {
+                        preserve_staccato: Some(false),
+                        ..
+                    } => {
+                        return Err("The preserveStaccato flag of a cut is true or absent.".into());
+                    }
+                    Self::CutSelection {
+                        preserve_rasgueado: Some(false),
+                        ..
+                    } => {
+                        return Err("The preserveRasgueado flag of a cut is true or absent.".into());
+                    }
+                    Self::CutSelection {
+                        preserve_dead_slap: Some(false),
+                        ..
+                    } => {
+                        return Err("The preserveDeadSlap flag of a cut is true or absent.".into());
+                    }
+                    Self::CutSelection {
+                        preserve_brush: Some(false),
+                        ..
+                    } => {
+                        return Err("The preserveBrush flag of a cut is true or absent.".into());
+                    }
+                    Self::CutSelection {
+                        selection: MusicSelection::Bars { .. },
+                        split_all_voices: None,
+                        preserve_tremolo: None,
+                        preserve_staccato: None,
+                        preserve_rasgueado: None,
+                        preserve_dead_slap: Some(true),
+                        preserve_brush: None,
+                    } => {}
+                    Self::CutSelection { selection, .. }
                         if !matches!(selection, MusicSelection::Range { .. }) =>
                     {
                         return Err("A cut inside a note needs a range of time.".into());
@@ -2049,6 +2406,39 @@ impl EditCommand {
                         return Err(
                             "Transpose by a nonzero semitone count from -127 to 127.".into()
                         );
+                    }
+                    Self::TransposeSelection {
+                        selection,
+                        exact_range: Some(exact),
+                        ..
+                    } if !*exact || !matches!(selection, MusicSelection::Range { .. }) => {
+                        return Err("Exact transposition needs a range of time.".into());
+                    }
+                    Self::SetSelectionTies {
+                        selection,
+                        exact_range: Some(exact),
+                        ..
+                    }
+                    | Self::TieSelectionToEarlierPitch {
+                        selection,
+                        exact_range: Some(exact),
+                    }
+                    | Self::MoveSelectionStrings {
+                        selection,
+                        exact_range: Some(exact),
+                        ..
+                    }
+                    | Self::RefingerSelection {
+                        selection,
+                        exact_range: Some(exact),
+                        ..
+                    }
+                    | Self::SetSelectionSustain {
+                        selection,
+                        exact_range: Some(exact),
+                        ..
+                    } if !*exact || !matches!(selection, MusicSelection::Range { .. }) => {
+                        return Err("Exact note edits need a range of time.".into());
                     }
                     Self::RefingerSelection { max_fret, .. } if !(1..=127).contains(max_fret) => {
                         return Err("Maximum fret must be from 1 to 127.".into());
@@ -2534,6 +2924,13 @@ mod tests {
     fn clipboard_command_roundtrips_phrase_and_multitrack_bars() {
         let value = clipboard_command();
         assert_eq!(serde_json::to_value(accepted(&value)).unwrap(), value);
+        let mut phrase = value.clone();
+        phrase["preserveDeadSlap"] = json!(true);
+        assert_eq!(serde_json::to_value(accepted(&phrase)).unwrap(), phrase);
+        for invalid in [json!(false), json!(null)] {
+            phrase["preserveDeadSlap"] = invalid;
+            rejected(&phrase);
+        }
         let mut bars = value;
         bars["clip"]["mode"] = json!("multiTrack");
         bars["clip"]["kind"] = json!("bars");
@@ -2547,6 +2944,140 @@ mod tests {
         bars["options"]["filters"]["masterAutomations"] = json!(true);
         bars["options"]["filters"]["sections"] = json!(true);
         assert_eq!(serde_json::to_value(accepted(&bars)).unwrap(), bars);
+        bars["fitTrills"] = json!(true);
+        assert_eq!(serde_json::to_value(accepted(&bars)).unwrap(), bars);
+        for invalid in [json!(false), json!(null)] {
+            bars["fitTrills"] = invalid;
+            rejected(&bars);
+        }
+        bars["fitTrills"] = json!(true);
+        bars["restoreTempoRamp"] = json!(true);
+        assert_eq!(serde_json::to_value(accepted(&bars)).unwrap(), bars);
+        for invalid in [json!(false), json!(null)] {
+            bars["restoreTempoRamp"] = invalid;
+            rejected(&bars);
+        }
+        bars["restoreTempoRamp"] = json!(true);
+        bars["preserveTempoPrefix"] = json!(true);
+        assert_eq!(serde_json::to_value(accepted(&bars)).unwrap(), bars);
+        for invalid in [json!(false), json!(null)] {
+            bars["preserveTempoPrefix"] = invalid;
+            rejected(&bars);
+        }
+        bars["preserveTempoPrefix"] = json!(true);
+        bars["nativeTempoRamp"] = json!(true);
+        assert_eq!(serde_json::to_value(accepted(&bars)).unwrap(), bars);
+        for invalid in [json!(false), json!(null)] {
+            bars["nativeTempoRamp"] = invalid;
+            rejected(&bars);
+        }
+        bars["nativeTempoRamp"] = json!(true);
+        let mut missing_prefix = bars.clone();
+        missing_prefix
+            .as_object_mut()
+            .unwrap()
+            .remove("preserveTempoPrefix");
+        rejected(&missing_prefix);
+        bars["options"]["filters"]["masterAutomations"] = json!(false);
+        rejected(&bars);
+        bars["options"]["filters"]["masterAutomations"] = json!(true);
+        bars["preserveDeadSlap"] = json!(true);
+        rejected(&bars);
+    }
+
+    #[test]
+    fn clipboard_gp_chord_theory_roundtrips_and_rejects_unknown_fields() {
+        let mut value = clipboard_command();
+        value["clip"]["version"] = json!(2);
+        value["clip"]["harmony"] = json!([{
+            "track": 0, "staff": 0, "chordId": "native",
+            "chord": {"name": "Dm/F", "nameMode": "manual", "recipe": null, "firstFret": 1,
+                      "frets": [1,3,2,0,0,1], "fingers": [-2,-2,-2,-2,-2,-2], "barreFrets": [],
+                      "showName": true, "showDiagram": true, "showFingering": false}
+        }]);
+        assert_eq!(serde_json::to_value(accepted(&value)).unwrap(), value);
+        let theory = json!([
+            {"name":"KeyNote","attributes":{"step":"D","accidental":"Natural"}},
+            {"name":"BassNote","attributes":{"step":"F","accidental":"Natural"}},
+            {"name":"Degree","attributes":{"interval":"Third","alteration":"Minor","omitted":"false"}},
+            {"name":"Degree","attributes":{"interval":"Fifth","alteration":"Perfect","omitted":"false"}}
+        ]);
+        value["clip"]["harmony"][0]["gpTheory"] = theory;
+        assert_eq!(serde_json::to_value(accepted(&value)).unwrap(), value);
+        let mut compacted = accepted(&value);
+        compacted.compact_music_clips();
+        assert_eq!(serde_json::to_value(compacted).unwrap(), value);
+        for invalid in [
+            json!(null),
+            json!([]),
+            json!([{"name":"BassNote","attributes":{"step":"F","accidental":"Natural"}}]),
+            json!([
+                {"name":"KeyNote","attributes":{"step":"D","accidental":"Natural"}},
+                {"name":"Degree","attributes":{"interval":"First","alteration":"Perfect","omitted":"true"}}
+            ]),
+            json!([{"name":"KeyNote","attributes":{"step":"D","accidental":"Natural","extra":"value"}}]),
+        ] {
+            value["clip"]["harmony"][0]["gpTheory"] = invalid;
+            rejected(&value);
+        }
+    }
+
+    #[test]
+    fn clipboard_gp_sounds_roundtrip_for_multitrack_bars() {
+        let sounds = json!([{"track": 0, "xml": "<Sounds><Sound/></Sounds>"}]);
+        let mut value = clipboard_command();
+        value["clip"]["gpSounds"] = sounds.clone();
+        rejected(&value);
+        value["clip"]["mode"] = json!("multiTrack");
+        value["clip"]["kind"] = json!("bars");
+        value["options"]["placement"] = json!("beforeBar");
+        assert_eq!(serde_json::to_value(accepted(&value)).unwrap(), value);
+        value["clip"]["gpSounds"] = json!([sounds[0], sounds[0]]);
+        rejected(&value);
+        value["clip"]["gpSounds"] = json!([{"track": 0, "xml": ""}]);
+        rejected(&value);
+        value["clip"]["gpSounds"] = json!(null);
+        rejected(&value);
+    }
+
+    #[test]
+    fn clipboard_scale_diagrams_roundtrip_and_require_distinct_targets() {
+        let mut value = clipboard_command();
+        let placement = json!({
+            "target": value["options"]["target"],
+            "diagram": {
+                "name": "A minor pentatonic", "strings": 6, "frets": 5, "firstFret": 5,
+                "orientation": "horizontal", "showFretMarkers": true, "marks": []
+            }
+        });
+        value["clip"]["scaleDiagrams"] = json!([placement]);
+        assert_eq!(serde_json::to_value(accepted(&value)).unwrap(), value);
+        let mut invalid = value.clone();
+        invalid["clip"]["scaleDiagrams"][0]["diagram"]["strings"] = json!(2);
+        rejected(&invalid);
+        invalid["clip"]["scaleDiagrams"] = json!([placement, placement]);
+        rejected(&invalid);
+        invalid["clip"]["scaleDiagrams"] = json!(null);
+        rejected(&invalid);
+    }
+
+    #[test]
+    fn clipboard_phrase_exits_roundtrip_and_reject_invalid_relationships() {
+        let mut value = clipboard_command();
+        value["clip"]["exits"] = json!([
+            {"from": 1, "kind": "slide", "slideOutType": 2},
+            {"from": 2, "kind": "hammerPull", "slideOutType": null}
+        ]);
+        assert_eq!(serde_json::to_value(accepted(&value)).unwrap(), value);
+        let mut invalid = value.clone();
+        invalid["clip"]["exits"][0]["slideOutType"] = json!(3);
+        rejected(&invalid);
+        invalid["clip"]["exits"][0] = value["clip"]["exits"][1].clone();
+        rejected(&invalid);
+        invalid = value;
+        invalid["clip"]["kind"] = json!("bars");
+        invalid["options"]["placement"] = json!("beforeBar");
+        rejected(&invalid);
     }
 
     #[test]
@@ -2828,8 +3359,14 @@ mod tests {
         commands.extend(
             music_selections()
                 .into_iter()
-                .filter(|selection| selection["kind"] == "range")
-                .map(|selection| json!({"type": "cutSelection", "selection": selection})),
+                .filter(|selection| selection["kind"] != "notes")
+                .map(|selection| {
+                    if selection["kind"] == "bars" {
+                        json!({"type": "cutSelection", "selection": selection, "preserveDeadSlap": true})
+                    } else {
+                        json!({"type": "cutSelection", "selection": selection})
+                    }
+                }),
         );
         commands
     }
@@ -2897,12 +3434,103 @@ mod tests {
             rejected(&json!({"type": "eraseSelection", "selection": invalid}));
             rejected(&json!({"type": "cutSelection", "selection": invalid}));
         }
-        // A cut carries the selection and nothing else; an empty or backwards range is as invalid as for an erase.
+        // Cut flags are optional and only accept true.
+        let mut multivoice = json!({"type": "cutSelection", "selection": {"kind": "range", "range": {
+            "start": {"bar": 0, "tick": 480}, "end": {"bar": 0, "tick": 960},
+            "lanes": [{"track": 0, "staff": 0, "voice": 0}, {"track": 0, "staff": 0, "voice": 1}]}},
+            "splitAllVoices": true});
+        accepted(&multivoice);
+        multivoice["splitAllVoices"] = json!(false);
+        rejected(&multivoice);
+        multivoice["splitAllVoices"] = json!(null);
+        rejected(&multivoice);
+        multivoice["splitAllVoices"] = json!(true);
+        multivoice["preserveTremolo"] = json!(true);
+        accepted(&multivoice);
+        multivoice["preserveTremolo"] = json!(false);
+        rejected(&multivoice);
+        multivoice["preserveTremolo"] = json!(null);
+        rejected(&multivoice);
+        multivoice["preserveTremolo"] = json!(true);
+        multivoice["preserveStaccato"] = json!(true);
+        accepted(&multivoice);
+        multivoice["preserveStaccato"] = json!(false);
+        rejected(&multivoice);
+        multivoice["preserveStaccato"] = json!(null);
+        rejected(&multivoice);
+        multivoice["preserveStaccato"] = json!(true);
+        multivoice["preserveDeadSlap"] = json!(true);
+        accepted(&multivoice);
+        multivoice["preserveDeadSlap"] = json!(false);
+        rejected(&multivoice);
+        multivoice["preserveDeadSlap"] = json!(null);
+        rejected(&multivoice);
+        multivoice["preserveDeadSlap"] = json!(true);
+        multivoice["preserveRasgueado"] = json!(true);
+        assert_eq!(
+            serde_json::to_value(accepted(&multivoice)).unwrap(),
+            multivoice
+        );
+        for invalid in [json!(false), json!(null)] {
+            multivoice["preserveRasgueado"] = invalid;
+            rejected(&multivoice);
+        }
+        multivoice["preserveRasgueado"] = json!(true);
+        multivoice["preserveBrush"] = json!(true);
+        assert_eq!(
+            serde_json::to_value(accepted(&multivoice)).unwrap(),
+            multivoice
+        );
+        for invalid in [json!(false), json!(null)] {
+            multivoice["preserveBrush"] = invalid;
+            rejected(&multivoice);
+        }
+        let mut transpose = json!({"type": "transposeSelection", "selection": multivoice["selection"], "semitones": 1, "exactRange": true});
+        accepted(&transpose);
+        transpose["exactRange"] = json!(false);
+        rejected(&transpose);
+        transpose["exactRange"] = json!(null);
+        rejected(&transpose);
+        let mut move_strings = json!({"type": "moveSelectionStrings", "selection": multivoice["selection"], "direction": "lower", "exactRange": true});
+        accepted(&move_strings);
+        move_strings["exactRange"] = json!(false);
+        rejected(&move_strings);
+        move_strings["exactRange"] = json!(true);
+        move_strings["selection"] =
+            json!({"kind": "bars", "tracks": [0], "firstBar": 0, "lastBar": 0});
+        rejected(&move_strings);
+        let mut refinger = json!({"type": "refingerSelection", "selection": multivoice["selection"], "maxFret": 5, "exactRange": true});
+        accepted(&refinger);
+        refinger["exactRange"] = json!(false);
+        rejected(&refinger);
+        refinger["exactRange"] = json!(null);
+        rejected(&refinger);
+        refinger["exactRange"] = json!(true);
+        refinger["selection"] = move_strings["selection"].clone();
+        rejected(&refinger);
+        let mut sustain = json!({"type": "setSelectionSustain", "selection": multivoice["selection"], "strings": [6], "kind": "palmMute", "enabled": true, "exactRange": true});
+        accepted(&sustain);
+        sustain["exactRange"] = json!(false);
+        rejected(&sustain);
+        sustain["exactRange"] = json!(null);
+        rejected(&sustain);
+        sustain["exactRange"] = json!(true);
+        sustain["selection"] = move_strings["selection"].clone();
+        rejected(&sustain);
         rejected(&json!({"type": "cutSelection"}));
-        // Only a range of time can be cut through a note: the notes and bars kinds are the plain erase.
         for selection in music_selections() {
             if selection["kind"] != "range" {
                 rejected(&json!({"type": "cutSelection", "selection": selection}));
+            }
+            if selection["kind"] == "bars" {
+                rejected(
+                    &json!({"type": "cutSelection", "selection": selection, "preserveDeadSlap": true, "splitAllVoices": true}),
+                );
+            }
+            if selection["kind"] != "range" {
+                rejected(
+                    &json!({"type": "transposeSelection", "selection": selection, "semitones": 1, "exactRange": true}),
+                );
             }
         }
         rejected(
@@ -3328,6 +3956,26 @@ mod tests {
             value["tied"] = invalid;
             rejected(&value);
         }
+        let mut exact = json!({"type": "setSelectionTies", "tied": false, "exactRange": true,
+            "selection": {"kind": "range", "range": {"start": {"bar": 0, "tick": 480},
+                "end": {"bar": 0, "tick": 960}, "lanes": [{"track": 0, "staff": 0, "voice": 0}]}}});
+        accepted(&exact);
+        exact["tied"] = json!(true);
+        accepted(&exact);
+        exact["tied"] = json!(false);
+        exact["exactRange"] = json!(false);
+        rejected(&exact);
+        exact["exactRange"] = json!(null);
+        rejected(&exact);
+        exact["exactRange"] = json!(true);
+        exact["selection"] = base["selection"].clone();
+        rejected(&exact);
+        let mut retune = json!({"type": "tieSelectionToEarlierPitch", "exactRange": true,
+            "selection": {"kind": "range", "range": {"start": {"bar": 0, "tick": 480},
+                "end": {"bar": 0, "tick": 960}, "lanes": [{"track": 0, "staff": 0, "voice": 0}]}}});
+        accepted(&retune);
+        retune["exactRange"] = json!(null);
+        rejected(&retune);
     }
 
     #[test]
@@ -4081,12 +4729,21 @@ mod tests {
     fn remap_percussion_validates_entries() {
         let valid = json!({"type": "remapPercussion", "track": 0, "map": [[36, 35], [42, null]]});
         assert_eq!(serde_json::to_value(accepted(&valid)).unwrap(), valid);
+        for drum_map in [
+            json!(null),
+            json!({"preset": "test-kit", "keys": [[36, 35]]}),
+        ] {
+            let mut combined = valid.clone();
+            combined["drumMap"] = drum_map;
+            assert_eq!(serde_json::to_value(accepted(&combined)).unwrap(), combined);
+        }
         for invalid in [
             json!({"type": "remapPercussion", "track": 0, "map": []}),
             json!({"type": "remapPercussion", "track": 0, "map": [[38, 36], [36, 35]]}),
             json!({"type": "remapPercussion", "track": 0, "map": [[256, 36]]}),
             json!({"type": "remapPercussion", "track": 0, "map": [[36, 256]]}),
             json!({"type": "remapPercussion", "track": -1, "map": [[36, 35]]}),
+            json!({"type": "remapPercussion", "track": 0, "map": [[36, 35]], "drumMap": {"preset": "gm"}}),
         ] {
             rejected(&invalid);
         }

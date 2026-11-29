@@ -210,6 +210,7 @@ fn build(request: &AuditionRequest) -> (PlaybackPlan, DocumentSettings, f64) {
         tempos: vec![PlanTempo {
             tick: 0.0,
             bpm: 62.5,
+            ramp_end_bpm: None,
         }],
         fermatas: None,
         occurrences: vec![MeasureOccurrence {

@@ -8,7 +8,7 @@ import { buildPlaybackPlan } from '../audio/plan';
 import type { PlanNote } from '../audio/types';
 import { InstrumentView } from './InstrumentView';
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); localStorage.clear(); });
 const guitar = [64,59,55,50,45,40];
 function scoreWith(tunings: number[][] = [guitar], program = 25, percussion = false) {
   const score = new model.Score(), track = new model.Track(); track.name = percussion ? 'Drums' : program >= 32 && program < 40 ? 'Bass' : 'Guitar'; track.playbackInfo.program = program;

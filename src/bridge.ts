@@ -6,6 +6,13 @@ import type { DocumentId,DocumentSnapshot,NativeWorkspaceBridge } from './worksp
 import {readExportBackingAsset} from './export/backing-asset-read';
 import { newScoreDefaults } from './workspace/author-defaults';
 import { getMessage,getResolvedLanguage } from './i18n';
+import type { GuitarProPasteFilters,GuitarProTempo,PasteFilters } from './editor/clipboard-types';
+
+/** Native focus errors that occur before the Guitar Pro helper opens its temporary score. */
+export function isGuitarProFocusRefusal(message:string):boolean {
+  return message==='Bring TabPlayer to the foreground and try again.'||
+    message==='Windows could not switch to Guitar Pro.'||message==='TabPlayer lost focus.';
+}
 
 export interface NativeBridge {
   readonly documentId:DocumentId;
@@ -22,6 +29,16 @@ export interface NativeBridge {
   markPartialCapo?(revision:number): Promise<DocumentSnapshot>;
   saveProject(saveAs: boolean,revision:number): Promise<DocumentSnapshot | null>;
   exportGp(bytes: Uint8Array,revision:number,fileName?:string): Promise<boolean>;
+  copyMidiFile?(bytes:Uint8Array):Promise<number>;
+  readMidiClipboard?(skipOwn:boolean,ignoredSequence:number|null):Promise<Uint8Array>;
+  clipboardSequence?():Promise<number|null>;
+  readClipboardText?():Promise<{sequence:number;text:string}|null>;
+  writeClipboardText?(text:string):Promise<number>;
+  guitarProCopySequence?():Promise<number|null>;
+  copyToGuitarPro?(bytes:Uint8Array,beats:number,allTracks:boolean,startBeat?:number):Promise<number>;
+  readGuitarProTempo?():Promise<GuitarProTempo>;
+  readGuitarProPhrase?(sequence:number,template?:Uint8Array,special?:GuitarProPasteFilters&Pick<PasteFilters,'diagrams'>):Promise<Uint8Array>;
+  chooseGuitarProSourceLayout?(title:string):Promise<Uint8Array>;
   readBackingAsset(assetId:string,revision:number):Promise<Uint8Array>;
   askUnsaved(title:string,path:string|null): Promise<'save' | 'discard' | 'cancel'>;
   /** Asks whether to close a document that cannot be rebuilt (and so cannot be saved) and discard its unsaved changes: only Discard or Cancel, never Save. Absent bridges cancel. */
@@ -44,8 +61,20 @@ export const nativeWorkspaceBridge:NativeWorkspaceBridge={
 };
 export interface DocumentSaveObserver {saved(record:DocumentSnapshot):void|Promise<void>;failed(error:unknown):void}
 export function createDocumentBridge(documentId:DocumentId,observer?:DocumentSaveObserver):NativeBridge {
+  const windows=/Windows/i.test(navigator.userAgent);
+  const systemClipboard=windows||/Macintosh|Linux|X11/i.test(navigator.userAgent);
   return {
   documentId,
+  copyMidiFile: systemClipboard ? bytes=>invoke('copy_midi_file',bytes) : undefined,
+  readMidiClipboard: systemClipboard ? async (skipOwn,ignoredSequence)=>new Uint8Array(await invoke<ArrayBuffer>('read_midi_clipboard',{skipOwn,ignoredSequence})) : undefined,
+  clipboardSequence: systemClipboard ? ()=>invoke('clipboard_sequence') : undefined,
+  readClipboardText: systemClipboard ? ()=>invoke('read_clipboard_text') : undefined,
+  writeClipboardText: systemClipboard ? text=>invoke('write_clipboard_text',{text}) : undefined,
+  guitarProCopySequence: windows ? ()=>invoke('guitar_pro_copy_sequence') : undefined,
+  copyToGuitarPro: windows ? (bytes,beats,allTracks,startBeat)=>invoke<number>('copy_to_guitar_pro',{bytes:Array.from(bytes),beats,allTracks,startBeat}) : undefined,
+  readGuitarProTempo: windows ? ()=>invoke<GuitarProTempo>('read_guitar_pro_tempo') : undefined,
+  readGuitarProPhrase: windows ? async (sequence,template,special)=>new Uint8Array(await invoke<ArrayBuffer>('read_guitar_pro_phrase',{sequence,template:template&&Array.from(template),special})) : undefined,
+  chooseGuitarProSourceLayout: windows ? async title=>new Uint8Array(await invoke<ArrayBuffer>('choose_guitar_pro_source_layout',{title})) : undefined,
   snapshot: () => invoke('project_snapshot',{documentId}),
   cancelAsset: token => invoke('cancel_asset',{documentId,token}),
   applyEdit: (command,revision,assetToken) => invoke('apply_edit',{document:{documentId,revision},command,assetToken}),

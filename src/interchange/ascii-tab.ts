@@ -36,6 +36,19 @@ function tabLine(line:string):TabLine|null {
   return {name:match[1]??null,body,dashes:body.match(/-/g)?.length??0};
 }
 
+/** An implicit clipboard import requires a block of string lines with a written note. */
+export function hasAsciiTab(text:string):boolean {
+  if(text.length>TEXT_LIMIT)return false;
+  let lines=0,dashes=false,sounds=false;
+  for(const line of text.split(/\r?\n/)){
+    const tab=tabLine(line);
+    if(!tab){lines=0;dashes=false;sounds=false;continue;}
+    lines++;dashes||=tab.dashes>=4;sounds||=/[\dxX]/.test(tab.body);
+    if(lines>=4&&dashes&&sounds)return true;
+  }
+  return false;
+}
+
 const pitchClass=(name:string)=>(pitchClasses[name[0].toLowerCase()]+(name[1]==='#'?1:name[1]==='b'?11:0))%12;
 
 /**

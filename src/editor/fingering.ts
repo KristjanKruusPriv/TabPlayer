@@ -5,6 +5,11 @@ export type { FingeringPlacement,FingeringRequest } from './range-types';
 
 interface Assignment {cost:number;placements:FingeringPlacement[]}
 const integer=(value:number,min:number,max:number)=>Number.isInteger(value)&&value>=min&&value<=max;
+export function fitsTrill(candidate:model.Note,trillValue:number|undefined,maxFret=127):boolean {
+  if(trillValue===undefined)return true;
+  const fret=trillValue-candidate.stringTuning;
+  return integer(fret,0,maxFret)&&fretExists(candidate.beat.voice.bar.staff,candidate.string,fret);
+}
 function earlier(a:FingeringPlacement[],b:FingeringPlacement[]) {
   for(let i=0;i<a.length;i++)if(a[i].string!==b[i].string)return a[i].string<b[i].string;
   for(let i=0;i<a.length;i++)if(a[i].fret!==b[i].fret)return a[i].fret<b[i].fret;
@@ -20,7 +25,7 @@ export function planFingering(staff:model.Staff,requests:FingeringRequest[],maxF
   // Only the detached hierarchy is written; pitch getters read the destination staff.
   const bar=new model.Bar(),voice=new model.Voice(),beat=new model.Beat();bar.staff=staff;voice.bar=bar;beat.voice=voice;
   const candidates=requests.map(request=>{
-    const {note,pitch,preferredString,fixedString}=request;
+    const {note,pitch,preferredString,fixedString,trillValue}=request;
     if(!(note instanceof model.Note)||seen.has(note)||!integer(pitch,0,127)||(preferredString!==null&&!integer(preferredString,1,Number.MAX_SAFE_INTEGER)))throw new Error('Invalid fingering request.');
     seen.add(note);
     if(fixedString!==null&&(!integer(fixedString,1,strings)||fixedString!==note.string||!integer(note.fret,0,127)))throw new Error('A fixed string must preserve the original note placement.');
@@ -32,7 +37,7 @@ export function planFingering(staff:model.Staff,requests:FingeringRequest[],maxF
       const first=fixedString===null?0:note.fret,last=fixedString===null?maxFret:note.fret;
       for(let fret=first;fret<=last;fret++){
         candidate.fret=fret;
-        if((note.isDead||fretExists(staff,string,fret))&&integer(candidate.realValueWithoutHarmonic,0,127)&&candidate.realValue===pitch)choices.push({note,string,fret});
+        if((note.isDead||fretExists(staff,string,fret))&&integer(candidate.realValueWithoutHarmonic,0,127)&&candidate.realValue===pitch&&fitsTrill(candidate,trillValue,maxFret))choices.push({note,string,fret});
       }
     }
     if(choices.length===0)throw new Error('No playable fingering preserves the requested pitch.');

@@ -1,6 +1,6 @@
 import { model,Settings } from '@coderline/alphatab';
 import { scoreFromJson } from '../model-clone';
-import { copyGpInterchangeSource } from '../interchange/gp';
+import { copyGpInterchangeSource,pasteGpClipboardSounds } from '../interchange/gp';
 import { isGpMixAutomation,trackMixAutomations } from '../interchange/automation';
 import { readMusicClip,scoreFromMusicClip } from './clipboard-source';
 import { convertClipboardBeat } from './clipboard-conversion';
@@ -10,7 +10,10 @@ import { mapLyricsMeasures } from './lyrics-measures';
 import { integer,restBeats,rhythmTicks } from './common';
 import { alternateEndingProblem,directionPasteProblem } from './clipboard-structure';
 import { copyHarmonyChord } from '../harmony/chord-source';
-import type { ClipboardCommand,MusicClip,PasteDestination,PasteFilters,PreparedMusicPaste } from './clipboard-types';
+import { getScaleDiagram,setScaleDiagram } from '../harmony/scale-diagram';
+import { tempoBeforeBar,tempoRampEndBeforeReset } from './tempo-automations';
+import { splitRangeEdges } from './clipboard-subdivide';
+import type { ClipboardCommand,ClipboardExit,MusicClip,PasteDestination,PasteFilters,PreparedMusicPaste } from './clipboard-types';
 import type { BarIndexMap } from './measures-types';
 
 const settings=new Settings();
@@ -38,7 +41,7 @@ function targetAndMappings(score:model.Score,source:model.Score,command:Clipboar
     const track=score.tracks[mapping.track],original=source.tracks[mapping.sourceTrack];
     if(!integer(mapping.sourceTrack)||!integer(mapping.track)||!track||!original||from.has(mapping.sourceTrack)||to.has(mapping.track)||!Array.isArray(mapping.staffMap)||mapping.staffMap.length!==original.staves.length||new Set(mapping.staffMap).size!==mapping.staffMap.length)throw new Error('Use unique existing source and destination tracks and staves.');
     from.add(mapping.sourceTrack);to.add(mapping.track);
-    mapping.staffMap.forEach((index,staff)=>{if(!integer(index)||!track.staves[index])throw new Error('Map every copied staff to an existing destination staff.');for(const bar of original.staves[staff].bars)for(let voice=0;voice<bar.voices.length;voice++)if(command.clip.kind==='bars'&&!track.staves[index].bars[target.bar]?.voices[voice])throw new Error('The destination must already contain every copied voice.');});
+    mapping.staffMap.forEach((index,staff)=>{if(!integer(index)||!track.staves[index])throw new Error('Map every copied staff to an existing destination staff.');for(const bar of original.staves[staff].bars)for(let voice=0;voice<bar.voices.length;voice++)if(command.clip.mode==='singleTrack'&&command.clip.kind==='bars'&&!track.staves[index].bars[target.bar]?.voices[voice])throw new Error('The destination must already contain every copied voice.');});
   }
   if(command.clip.kind==='phrase'&&(destinations[0].track!==target.track||destinations[0].staffMap[0]!==target.staff))throw new Error('Map a phrase to the selected destination staff and voice.');
   if(command.clip.version===2&&filters.diagrams)for(const record of command.clip.harmony){
@@ -68,9 +71,15 @@ function installChords(source:model.Staff,destination:model.Staff,repeat:number)
   for(const [id,chord] of source.chords??[]){let name=`clipboard-${repeat}-${id}`;while(destination.chords?.has(name))name=`_${name}`;const copy=Object.assign(new model.Chord(),chord,{strings:[...chord.strings],barreFrets:[...chord.barreFrets]});copyHarmonyChord(chord,copy);destination.addChord(name,copy);renamed.set(id,name);}
   return renamed;
 }
-function prepareBeat(beat:model.Beat,source:model.Staff,destination:model.Staff,filters:PasteFilters,chords:Map<string,string>) {
-  convertClipboardBeat(beat,source,destination);beat.lyrics=null;beat.timer=null;
+function prepareBeat(beat:model.Beat,source:model.Staff,destination:model.Staff,filters:PasteFilters,chords:Map<string,string>,fitTrills:boolean,fixedFingerings?:ReadonlySet<model.Note>) {
+  convertClipboardBeat(beat,source,destination,fitTrills,fixedFingerings);beat.lyrics=null;beat.timer=null;
   beat.chordId=filters.diagrams&&beat.chordId?chords.get(beat.chordId)??null:null;
+  if(getScaleDiagram(beat)){
+    if(!filters.diagrams)setScaleDiagram(beat,null);
+    else if(destination.isPercussion||source.capo!==destination.capo||source.transpositionPitch!==destination.transpositionPitch||
+      source.tuning.length!==destination.tuning.length||source.tuning.some((pitch,index)=>pitch!==destination.tuning[index]))
+      throw new Error('Clipboard scale diagrams require matching tuning, string count, capo and sounding transposition. Uncheck diagrams to convert notes.');
+  }
   if(!filters.texts)beat.text=null;if(!filters.timers)beat.showTimer=false;
   beat.automations=filters.trackAutomations?beat.automations.filter(value=>!isGpMixAutomation(value)&&!value.syncPointValue&&[model.AutomationType.Instrument,model.AutomationType.Bank].includes(value.type)):[];
 }
@@ -92,6 +101,9 @@ function stateAt(score:model.Score,bar:number,mappings:PasteDestination[],tick=0
   }
   return {tempo,tracks,pedals};
 }
+function checkFreeTimeAutomationPosition(master:model.MasterBar,ratio:number) {
+  if(master.isFreeTime&&ratio>1)throw new Error('Track automation past the nominal meter of a free-time measure cannot be saved at that position.');
+}
 function restoreSuffix(score:model.Score,bar:number,state:State,changed:Map<number,Set<model.AutomationType>>,pedals:Set<model.Staff>,tempo:boolean,tick=0) {
   const master=score.masterBars[bar];if(!master)return;
   const ratio=tick/master.calculateDuration(false);
@@ -101,11 +113,12 @@ function restoreSuffix(score:model.Score,bar:number,state:State,changed:Map<numb
       const mix=isGpMixAutomation({type} as model.Automation);
       if(!mix&&active.some(point=>point.tick===tick&&point.beat.graceType===model.GraceType.BeforeBeat&&point.beat.notes.length))throw new Error('Cannot restore a program or bank before sounding grace notes at the suffix boundary.');
       const explicit=mix?trackMixAutomations(track).some(point=>point.bar===bar&&point.automation.type===type&&point.automation.ratioPosition===ratio):active.some(point=>point.tick===tick&&point.beat.automations.some(value=>value.type===type&&!value.syncPointValue));if(explicit)continue;
+      if(mix)checkFreeTimeAutomationPosition(master,ratio);
       if(!mix&&!boundary)throw new Error('Cannot restore a program or bank at the exact suffix boundary; no processed beat starts there.');
       const carrier=mix?storage:boundary!;if(!carrier)throw new Error('Missing a suffix automation carrier.');carrier.automations.unshift(Object.assign(automation(state.tracks.get(index)!.get(type)!),{ratioPosition:mix?ratio:0}));
     }
   }
-  for(const staff of pedals){const measure=staff.bars[bar];if(!measure||measure.sustainPedals.some(marker=>marker.ratioPosition===ratio&&marker.pedalType!==model.SustainPedalMarkerType.Hold))continue;measure.sustainPedals.push(Object.assign(new model.SustainPedalMarker(),{bar:measure,ratioPosition:ratio,pedalType:state.pedals.get(staff)??model.SustainPedalMarkerType.Up}));measure.sustainPedals.sort((a,b)=>a.ratioPosition-b.ratioPosition);}
+  for(const staff of pedals){const measure=staff.bars[bar];if(!measure||measure.sustainPedals.some(marker=>marker.ratioPosition===ratio&&marker.pedalType!==model.SustainPedalMarkerType.Hold))continue;checkFreeTimeAutomationPosition(master,ratio);measure.sustainPedals.push(Object.assign(new model.SustainPedalMarker(),{bar:measure,ratioPosition:ratio,pedalType:state.pedals.get(staff)??model.SustainPedalMarkerType.Up}));measure.sustainPedals.sort((a,b)=>a.ratioPosition-b.ratioPosition);}
 }
 function recordChanges(beat:model.Beat,track:number,changed:Map<number,Set<model.AutomationType>>) {for(const change of beat.automations){let types=changed.get(track);if(!types){types=new Set();changed.set(track,types);}types.add(change.type);}}
 function guardMixedProgramLanes(score:model.Score,barIndices:Iterable<number>,changed:Map<number,Set<model.AutomationType>>) {
@@ -135,12 +148,37 @@ function validateLinks(score:model.Score,links:NoteLinks,enforceGpBoundary=true)
 }
 function protectedLinks(score:model.Score,links:NoteLinks) {return links.filter(link=>{try{validateLinks(score,[link],false);return true;}catch{return false;}});}
 
+function ensureVoiceSlots(bar:model.Bar,count:number) {
+  while(bar.voices.length<count){
+    const voice=new model.Voice(),carrier=new model.Beat();
+    carrier.isEmpty=true;voice.addBeat(carrier);bar.addVoice(voice);
+  }
+}
 function pasteBars(score:model.Score,clip:MusicClip,source:model.Score,command:ClipboardCommand,mappings:PasteDestination[]):PreparedMusicPaste {
   const {target,count,filters}=command.options,total=source.masterBars.length*count;if(!integer(total,1,1000))throw new Error('Paste at most 1000 inserted measures.');
+  // alphaTab links each voice to the same slot in the next bar, including empty GP8 voices.
+  if(clip.mode==='multiTrack')for(const mapping of mappings){
+    mapping.staffMap.forEach((destinationStaff,sourceStaff)=>{
+      const copied=source.tracks[mapping.sourceTrack].staves[sourceStaff];
+      const count=Math.max(...copied.bars.map(bar=>bar.voices.length));
+      for(const bar of score.tracks[mapping.track].staves[destinationStaff].bars)ensureVoiceSlots(bar,count);
+    });
+  }
   if(clip.mode==='multiTrack'&&source.masterBars.some(master=>master.isRepeatStart||master.repeatCount||master.alternateEndings)){
     for(const master of score.masterBars){const group=master.repeatGroup;if((group.isOpened||group.closings.length)&&group.opening&&group.opening.index<target.bar&&(group.closings.at(-1)?.index??score.masterBars.length)>=target.bar)throw new Error('Copied repeats cannot be nested into a destination repeat context.');}
   }
-  const state=stateAt(score,target.bar,mappings),allocate=reserveIds(score),links=captureNoteLinks(score),retainedLinks=protectedLinks(score,links),pastedLinks:NoteLinks=[],barMap=insert(score,target.bar,total),changed=new Map<number,Set<model.AutomationType>>(),pedals=new Set<model.Staff>();let changedTempo=false;
+  const state=stateAt(score,target.bar,mappings);
+  const nativeRamp=command.nativeTempoRamp===true;
+  if(command.restoreTempoRamp&&filters.masterAutomations)state.tempo=tempoBeforeBar(score,target.bar,nativeRamp);
+  if(command.preserveTempoPrefix&&state.tempo.isLinear&&source.masterBars.some(bar=>bar.tempoAutomations.length)){
+    const prefix=score.masterBars.slice(0,target.bar),tailBar=prefix.filter(bar=>bar.tempoAutomations.length).at(-1);
+    const tail=[...(tailBar?.tempoAutomations??[])].sort((a,b)=>a.ratioPosition-b.ratioPosition).at(-1);
+    if(tailBar&&tail?.isLinear){
+      const endpoint=tempoRampEndBeforeReset(prefix.slice(tailBar.index),tail,state.tempo.value,nativeRamp);
+      if(endpoint)prefix.at(-1)!.tempoAutomations.push(endpoint);
+    }
+  }
+  const allocate=reserveIds(score),links=captureNoteLinks(score),retainedLinks=protectedLinks(score,links),pastedLinks:NoteLinks=[],barMap=insert(score,target.bar,total),changed=new Map<number,Set<model.AutomationType>>(),pedals=new Set<model.Staff>();let changedTempo=false;
   // Inserted rests must follow copied meter even on unmapped destination staves.
   if(clip.mode==='multiTrack')for(let offset=0;offset<total;offset++)for(const track of score.tracks)for(const staff of track.staves){const measure=staff.bars[target.bar+offset];for(const voice of measure.voices){voice.beats=[];const rest=new model.Beat();rest.duration=1;rest.isEmpty=voice.index!==0||source.masterBars[offset%source.masterBars.length].isFreeTime;voice.addBeat(rest);}}
   for(let repeat=0;repeat<count;repeat++){
@@ -150,13 +188,18 @@ function pasteBars(score:model.Score,clip:MusicClip,source:model.Score,command:C
       if(original.tempoAutomations.length)changedTempo=true;score.masterBars[target.bar+repeat*part.masterBars.length+bar]=original;
     }
     for(const mapping of mappings){const original=part.tracks[mapping.sourceTrack],destination=score.tracks[mapping.track],mix=filters.trackAutomations?trackMixAutomations(original):[];
+      if(filters.trackAutomations)pasteGpClipboardSounds(original,destination);
       mapping.staffMap.forEach((staffIndex,sourceIndex)=>{
         const from=original.staves[sourceIndex],to=destination.staves[staffIndex],chords=filters.diagrams?installChords(from,to,repeat):new Map<string,string>();
         from.bars.forEach((bar,barIndex)=>{
           const destinationIndex=target.bar+repeat*part.masterBars.length+barIndex,measure=to.bars[destinationIndex],capacity=score.masterBars[destinationIndex].calculateDuration(false);
           if(bar.voices.length>measure.voices.length)throw new Error('The destination must already contain every copied voice.');
-          for(const voice of bar.voices){if(!score.masterBars[destinationIndex].isFreeTime&&voice.beats.reduce((sum,beat)=>sum+rhythmTicks(beat,part.masterBars[barIndex].calculateDuration(false)),0)>capacity)throw new Error('Copied rhythms do not fit the inherited destination meter.');for(const beat of voice.beats){prepareBeat(beat,from,to,filters,chords);recordChanges(beat,mapping.track,changed);}measure.voices[voice.index]=voice;}
-          if(clip.mode==='multiTrack'){measure.clef=bar.clef;measure.clefOttava=bar.clefOttava;measure.keySignature=bar.keySignature;measure.keySignatureType=bar.keySignatureType;}
+          for(const voice of bar.voices){if(!score.masterBars[destinationIndex].isFreeTime&&voice.beats.reduce((sum,beat)=>sum+rhythmTicks(beat,part.masterBars[barIndex].calculateDuration(false)),0)>capacity)throw new Error('Copied rhythms do not fit the inherited destination meter.');for(const beat of voice.beats){prepareBeat(beat,from,to,filters,chords,command.fitTrills===true);recordChanges(beat,mapping.track,changed);}measure.voices[voice.index]=voice;}
+          if(clip.mode==='multiTrack'){
+            measure.clef=bar.clef;measure.clefOttava=bar.clefOttava;
+            measure.keySignature=bar.keySignature;measure.keySignatureType=bar.keySignatureType;
+            measure.barLineLeft=bar.barLineLeft;measure.barLineRight=bar.barLineRight;
+          }
           measure.simileMark=bar.simileMark;measure.sustainPedals=filters.trackAutomations?bar.sustainPedals.map(marker=>{const ratioPosition=marker.ratioPosition*part.masterBars[barIndex].calculateDuration(false)/capacity;if(!Number.isFinite(ratioPosition)||ratioPosition<0||ratioPosition>1)throw new Error('A copied sustain marker does not fit the inherited destination meter.');return Object.assign(new model.SustainPedalMarker(),marker,{bar:measure,ratioPosition});}):[];if(measure.sustainPedals.some(marker=>marker.pedalType!==model.SustainPedalMarkerType.Hold))pedals.add(to);
         });
       });
@@ -179,9 +222,15 @@ function phraseEvents(score:model.Score):PhraseEvents {
 }
 function materializePhraseRests(score:model.Score) {
   for(const track of score.tracks)for(const staff of track.staves)for(const bar of staff.bars)for(const voice of bar.voices){
-    if(voice.beats.length!==1||!voice.beats[0].isFullBarRest)continue;const beat=voice.beats[0],rests=restBeats(bar.masterBar.calculateDuration(false)),first=rests.shift()!;beat.duration=first.duration;beat.dots=first.dots;beat.tupletNumerator=-1;beat.tupletDenominator=-1;voice.beats=[beat,...rests];voice.beats.forEach((item,index)=>{item.voice=voice;item.index=index;});
+    if(voice.beats.length!==1||!voice.beats[0].isFullBarRest)continue;const beat=voice.beats[0],rests=restBeats(bar.masterBar.calculateDuration(false)),first=rests.shift()!;beat.duration=first.duration;beat.dots=first.dots;beat.overrideDisplayDuration=first.overrideDisplayDuration;beat.tupletNumerator=-1;beat.tupletDenominator=-1;voice.beats=[beat,...rests];voice.beats.forEach((item,index)=>{item.voice=voice;item.index=index;});
   }
 }
+function adjacentBeat(beat:model.Beat,step:-1|1){
+  const voice=beat.voice,inBar=voice.beats[beat.index+step];if(inBar)return inBar;
+  const lane=voice.bar.staff.bars[voice.bar.index+step]?.voices[voice.index];
+  return step<0?lane?.beats.at(-1):lane?.beats[0];
+}
+
 /**
  * Ties that a clip's held-note marker asks for, once the paste is in place and relinked. A marked first note is tied to the note of the beat
  * directly before it, a marked last note to the note of the beat directly after it, in the same voice (across a barline too), when that note
@@ -189,57 +238,65 @@ function materializePhraseRests(score:model.Score) {
  */
 function heldTies(starts:model.Note[],ends:model.Note[],existing:NoteLinks):NoteLinks {
   const used=new Set(existing.filter(link=>link.kind==='tie').flatMap(link=>[`from/${link.from}`,`to/${link.to}`])),ties:NoteLinks=[];
-  const neighbour=(beat:model.Beat,step:-1|1)=>{
-    const voice=beat.voice,inBar=voice.beats[beat.index+step];if(inBar)return inBar;
-    const bar=voice.bar.staff.bars[voice.bar.index+step],lane=bar?.voices[voice.index];
-    return step<0?lane?.beats.at(-1):lane?.beats[0];
-  };
   const same=(a:model.Note,b:model.Note)=>!a.isDead&&!b.isDead&&a.isStringed===b.isStringed&&(!a.isStringed||a.string===b.string)&&a.realValue===b.realValue;
   const add=(from:model.Note,to:model.Note)=>{
     if(!same(from,to)||used.has(`from/${from.id}`)||used.has(`to/${to.id}`))return;
     used.add(`from/${from.id}`);used.add(`to/${to.id}`);ties.push({from:from.id,to:to.id,kind:'tie'});
   };
   const plain=(beat:model.Beat|undefined)=>beat&&beat.graceType===model.GraceType.None?beat:undefined;
-  for(const note of starts){const origin=plain(neighbour(note.beat,-1))?.notes.find(item=>same(item,note));if(origin)add(origin,note);}
-  for(const note of ends){const next=plain(neighbour(note.beat,1))?.notes.find(item=>same(item,note));if(next)add(note,next);}
+  for(const note of starts){const origin=plain(adjacentBeat(note.beat,-1))?.notes.find(item=>same(item,note));if(origin)add(origin,note);}
+  for(const note of ends){const next=plain(adjacentBeat(note.beat,1))?.notes.find(item=>same(item,note));if(next)add(note,next);}
   return ties;
 }
 
-function pastePhrase(score:model.Score,clip:MusicClip,source:model.Score,command:ClipboardCommand,mappings:PasteDestination[]):PreparedMusicPaste {
+function pastePhrase(score:model.Score,clip:MusicClip,source:model.Score,command:ClipboardCommand,mappings:PasteDestination[],preserveExitFingerings:boolean):PreparedMusicPaste {
   const {target,count,filters}=command.options,staff=score.tracks[target.track].staves[target.staff],firstVoice=staff.bars[target.bar].voices[target.voice];
-  // The position just past the last beat stays valid: recorded pastes there replay into the next measure.
+  // The position just past the last beat stays valid, including on recorded measured pastes.
   if(target.beat>firstVoice.beats.length)throw new Error('Choose an existing destination track, staff, measure, voice and beat.');
-  if(score.masterBars[target.bar].isFreeTime)throw new Error('Free-time phrase placement is not supported.');
-  const voicesCount=source.tracks[0].staves[0].bars[0].voices.length;
-  for(let v=0;v<voicesCount;v++){if(!staff.bars[target.bar].voices[target.voice+v])throw new Error('The destination must already contain every copied voice.');}
+  const copiedBars=source.tracks[0].staves[0].bars,voicesCount=copiedBars[0].voices.length;
+  const writtenVoices=copiedBars[0].voices.map((_,index)=>index)
+    .filter(index=>copiedBars.some(bar=>bar.voices[index]?.beats.some(beat=>!beat.isEmpty)));
+  if(voicesCount>1){
+    const requiredVoices=target.voice+voicesCount;
+    if(requiredVoices>4&&staff.bars.some(bar=>bar.voices.length<requiredVoices))throw new Error('A staff supports one to four voices.');
+    // Keep the new lanes available along the staff, including when the phrase inserts measures.
+    for(const bar of staff.bars)ensureVoiceSlots(bar,requiredVoices);
+  }
   const allocate=reserveIds(score),links=captureNoteLinks(score),retainedLinks=protectedLinks(score,links),pastedLinks:NoteLinks=[],parts:model.Score[]=[],events:PhraseEvents[]=[],placements:Placement[]=[],changes=new Map<number,Set<model.AutomationType>>(),pedals=new Set<model.Staff>(),affected=new Set<number>(),heldStarts:model.Note[]=[],heldEnds:model.Note[]=[];
+  const exits:Array<{note:model.Note;exit:ClipboardExit}>=[];
   const targetTick=firstVoice.beats.slice(0,target.beat).reduce((sum,beat)=>sum+rhythmTicks(beat),0);
   let bar=target.bar,tick=targetTick,insertAt:number|null=null,insertCount=0;
   const inherited=(index:number)=>score.masterBars[Math.max(0,Math.min(index-1,score.masterBars.length-1))];
   const master=()=>insertAt!==null&&bar>=insertAt?inherited(insertAt):score.masterBars[bar];
+  const hasAttack=(beat:model.Beat)=>beat.notes.length>0||(command.preserveDeadSlap===true&&beat.deadSlapped);
   const nextBar=()=>{
     bar++;tick=0;
     if(insertAt!==null){insertCount++;if(insertCount>1000)throw new Error('Paste at most 1000 inserted measures.');return;}
-    for(let v=0;v<voicesCount;v++){
+    for(const v of writtenVoices){
       const voice=staff.bars[bar]?.voices[target.voice+v];
       if(!voice&&bar<score.masterBars.length)throw new Error('The destination must already contain every copied voice.');
-      if(!voice||voice.beats.some(beat=>beat.notes.length)){insertAt=bar;insertCount=1;break;}
-      else if(score.masterBars[bar].isFreeTime)throw new Error('Free-time phrase placement is not supported.');
+      if(!voice||voice.beats.some(hasAttack)){insertAt=bar;insertCount=1;break;}
     }
+  };
+  const fit=(length:number)=>{
+    if(master().isFreeTime)return;
+    const capacity=master().calculateDuration(false);
+    if(length>capacity)throw new Error('A copied beat is longer than the complete destination measure.');
+    if(tick+length<=capacity)return;
+    restBeats(capacity-tick);nextBar();
+    if(!master().isFreeTime&&length>master().calculateDuration(false))throw new Error('A copied beat is longer than the complete destination measure.');
   };
   for(let repeat=0;repeat<count;repeat++){
     const part=repeat===0?source:decode(clip);events.push(phraseEvents(part));materializePhraseRests(part);parts.push(part);
     // Only the clip's first start and last end touch the destination; the notes are the ones that move into it, before their IDs are renewed.
     const heldNotes=(ids:number[])=>{const wanted=new Set(ids);return allNotes(part).filter(item=>wanted.has(item.id));};
     if(clip.held&&repeat===0)heldStarts.push(...heldNotes(clip.held.continues));
-    if(clip.held&&repeat===count-1)heldEnds.push(...heldNotes(clip.held.continued));
-    const newLinks=allocate(part);links.push(...newLinks);pastedLinks.push(...newLinks);const from=part.tracks[0].staves[0];
+    const from=part.tracks[0].staves[0],splitTails=new Map<model.Beat,model.Beat>();
     if(voicesCount===1){
       let pending:model.Beat[]=[];
       for(const measure of from.bars)for(const beat of measure.voices[0].beats){
         const length=rhythmTicks(beat,measure.masterBar.calculateDuration(false));if(length===0){pending.push(beat);continue;}
-        if(length>master().calculateDuration(false))throw new Error('A copied beat is longer than the complete destination measure.');
-        if(tick+length>master().calculateDuration(false)){restBeats(master().calculateDuration(false)-tick);nextBar();if(length>master().calculateDuration(false))throw new Error('A copied beat is longer than the complete destination measure.');}
+        fit(length);
         for(const grace of pending)placements.push({beat:grace,source:from,bar,voice:target.voice,tick,length:0,repeat});pending=[];placements.push({beat,source:from,bar,voice:target.voice,tick,length,repeat});affected.add(bar);tick+=length;
       }
       if(pending.length)throw new Error('A phrase must include the attack belonging to its trailing grace group.');
@@ -248,28 +305,62 @@ function pastePhrase(score:model.Score,clip:MusicClip,source:model.Score,command
         // Every copied voice starts at the same tick, so the longest one decides how much room the measure needs.
         const measureDuration=Math.max(...measure.voices.map(voice=>voice.beats.reduce((sum,beat)=>sum+rhythmTicks(beat,measure.masterBar.calculateDuration(false)),0)));
         if(measureDuration===0)continue;
-        if(measureDuration>master().calculateDuration(false))throw new Error('A copied beat is longer than the complete destination measure.');
-        if(tick+measureDuration>master().calculateDuration(false)){restBeats(master().calculateDuration(false)-tick);nextBar();if(measureDuration>master().calculateDuration(false))throw new Error('A copied beat is longer than the complete destination measure.');}
-        for(let v=0;v<measure.voices.length;v++){
-          const destVoice=target.voice+v;
-          let vTick=tick,pending:model.Beat[]=[];
-          for(const beat of measure.voices[v].beats){
+        const split=measure.masterBar.isFreeTime&&!master().isFreeTime&&measureDuration>master().calculateDuration(false);
+        fit(split?1:measureDuration);
+        const spans:Array<{start:number;end:number;bar:number;tick:number}>=[];
+        for(let start=0;start<measureDuration;){
+          const remaining=measureDuration-start;
+          const length=split&&!master().isFreeTime?Math.min(remaining,master().calculateDuration(false)-tick):remaining;
+          const end=start+length;
+          spans.push({start,end,bar,tick});affected.add(bar);tick+=length;
+          if(end<measureDuration){
+            // Both voices cross the same barline. Use the same exact subdivision as Copy.
+            splitRangeEdges(part,{
+              start:{bar:measure.index,tick:0},end:{bar:measure.index,tick:end},
+              lanes:measure.voices.map(voice=>({track:0,staff:0,voice:voice.index})),
+            },false,splitTails,new Set(),true,true,{clipboardCopy:true});
+            nextBar();
+          }
+          start=end;
+        }
+        for(const voice of measure.voices){
+          const destVoice=target.voice+voice.index;
+          let spanIndex=0,pending:model.Beat[]=[];
+          for(const {beat,tick:offset} of onsets(voice)){
             const length=rhythmTicks(beat,measure.masterBar.calculateDuration(false));
             if(length===0){pending.push(beat);continue;}
-            for(const grace of pending)placements.push({beat:grace,source:from,bar,voice:destVoice,tick:vTick,length:0,repeat});
+            while(offset>=spans[spanIndex].end)spanIndex++;
+            const span=spans[spanIndex],vTick=span.tick+offset-span.start;
+            for(const grace of pending)placements.push({beat:grace,source:from,bar:span.bar,voice:destVoice,tick:vTick,length:0,repeat});
             pending=[];
-            placements.push({beat,source:from,bar,voice:destVoice,tick:vTick,length,repeat});
-            vTick+=length;
+            placements.push({beat,source:from,bar:span.bar,voice:destVoice,tick:vTick,length,repeat});
           }
           if(pending.length)throw new Error('A phrase must include the attack belonging to its trailing grace group.');
         }
-        affected.add(bar);
-        tick+=measureDuration;
       }
     }
+    const finalPiece=(origin:model.Note)=>{
+      let note=origin;
+      while(note.tieDestination&&splitTails.get(note.tieDestination.beat)===origin.beat)note=note.tieDestination;
+      return note;
+    };
+    if(clip.held&&repeat===count-1)heldEnds.push(...heldNotes(clip.held.continued).map(finalPiece));
+    if(clip.exits&&repeat===count-1){
+      const notes=new Map(allNotes(part).map(note=>[note.id,note]));
+      for(const exit of clip.exits)exits.push({note:finalPiece(notes.get(exit.from)!),exit});
+    }
+    const newLinks=allocate(part);links.push(...newLinks);pastedLinks.push(...newLinks);
   }
-  if(!placements.length)throw new Error('Choose a phrase with a complete written rhythm.');restBeats(master().calculateDuration(false)-tick);
-  const midBar=insertAt===null&&tick<master().calculateDuration(false),suffixOld=insertAt??(midBar?bar:bar+1),suffixTick=midBar?tick:0,state=stateAt(score,suffixOld,mappings,suffixTick),barMap=insertAt===null?identity(score):insert(score,insertAt,insertCount),suffix=insertAt===null?suffixOld:insertAt+insertCount;
+  if(!placements.length)throw new Error('Choose a phrase with a complete written rhythm.');
+  const fixedFingerings=preserveExitFingerings?new Set(exits.map(({note})=>note)):undefined;
+  const lastMaster=master(),lastNominal=lastMaster.calculateDuration(false);
+  if(!lastMaster.isFreeTime)restBeats(lastNominal-tick);
+  let previousEnd=lastNominal;
+  if(lastMaster.isFreeTime&&insertAt===null){
+    const voices=staff.track.staves.flatMap(lane=>lane.bars[bar].voices);
+    previousEnd=Math.max(0,...voices.map(voice=>voice.beats.reduce((sum,beat)=>sum+rhythmTicks(beat,lastNominal),0)));
+  }
+  const midBar=insertAt===null&&tick<previousEnd,suffixOld=insertAt??(midBar?bar:bar+1),suffixTick=midBar?tick:0,state=stateAt(score,suffixOld,mappings,suffixTick),barMap=insertAt===null?identity(score):insert(score,insertAt,insertCount),suffix=insertAt===null?suffixOld:insertAt+insertCount;
   const targetVoiceIndices=[...new Set(placements.map(p=>p.voice))];
   const removedMix=new Set([...affected].flatMap(index=>targetVoiceIndices.flatMap(v=>staff.bars[index].voices[v]?.beats.flatMap(beat=>beat.automations.filter(isGpMixAutomation))??[])));
   const chordMaps=parts.map((part,repeat)=>filters.diagrams?installChords(part.tracks[0].staves[0],staff,repeat):new Map<string,string>()),existingMix=trackMixAutomations(score.tracks[target.track]).filter(point=>affected.has(point.bar)&&removedMix.has(point.automation));
@@ -295,54 +386,64 @@ function pastePhrase(score:model.Score,clip:MusicClip,source:model.Score,command
       const voice=staff.bars[index].voices[destVoice],barPlacements=placements.filter(item=>item.bar===index&&item.voice===destVoice);
       if(!barPlacements.length)continue;
       const pasteStartTick=barPlacements[0].tick,pasteEndTick=Math.max(...barPlacements.map(p=>p.tick+p.length));
+      const measure=score.masterBars[index],nominal=measure.calculateDuration(false);
       let t=0;
-      const originalBeatsWithTicks=voice.beats.map(b=>{const start=t,len=rhythmTicks(b,score.masterBars[index].calculateDuration(false));t+=len;return {beat:b,start,end:start+len};});
+      const originalBeatsWithTicks=voice.beats.map(b=>{const start=t,len=rhythmTicks(b,nominal);t+=len;return {beat:b,start,end:start+len};});
       for(const item of originalBeatsWithTicks){
         if((index!==target.bar||item.start>=pasteStartTick)&&item.start<pasteEndTick){
           for(const note of item.beat.notes)detachNote(note);
         }
       }
       const survivingSuffix=originalBeatsWithTicks.filter(item=>(index!==target.bar||(destVoice===target.voice?voice.beats.indexOf(item.beat)>=target.beat:item.start>=pasteStartTick))&&item.start>=pasteEndTick);
-      const prefix=destVoice===target.voice&&index===target.bar?voice.beats.slice(0,target.beat):originalBeatsWithTicks.filter(item=>item.end<=pasteStartTick).map(item=>item.beat);
-      const output=[...prefix];
-      let onset=prefix.reduce((sum,beat)=>sum+rhythmTicks(beat),0);
+      // GP's empty voice placeholder has no score time. Exporting it before real notes adds a written quarter rest.
+      const prefix=destVoice===target.voice&&index===target.bar?voice.beats.slice(0,target.beat):originalBeatsWithTicks.filter(item=>!item.beat.isEmpty&&item.end<=pasteStartTick).map(item=>item.beat);
+      const output=measure.isFreeTime?prefix.filter(beat=>!beat.isEmpty):[...prefix];
+      let onset=output.reduce((sum,beat)=>sum+rhythmTicks(beat),0);
       for(const placement of barPlacements){
         if(placement.tick>onset)output.push(...restBeats(placement.tick-onset));
-        prepareBeat(placement.beat,placement.source,staff,filters,chordMaps[placement.repeat]);
+        prepareBeat(placement.beat,placement.source,staff,filters,chordMaps[placement.repeat],command.fitTrills===true,fixedFingerings);
         recordChanges(placement.beat,target.track,changes);
         output.push(placement.beat);
         onset=placement.tick+placement.length;
       }
-      const hasSoundingSuffix=survivingSuffix.some(item=>item.beat.notes.length>0);
-      if(hasSoundingSuffix){
-        const firstSuffixTick=survivingSuffix[0].start;
+      const suffixBeats=measure.isFreeTime?survivingSuffix.filter(item=>!item.beat.isEmpty):survivingSuffix;
+      if(suffixBeats.length&&(measure.isFreeTime||suffixBeats.some(item=>hasAttack(item.beat)))){
+        const firstSuffixTick=suffixBeats[0].start;
         if(firstSuffixTick>onset){
           output.push(...restBeats(firstSuffixTick-onset));
           onset=firstSuffixTick;
         }
-        for(const item of survivingSuffix){
+        for(const item of suffixBeats){
           output.push(item.beat);
           onset=item.end;
         }
       }
-      const capacity=score.masterBars[index].calculateDuration(false);
+      const capacity=measure.isFreeTime?t:nominal;
       if(onset<capacity)output.push(...restBeats(capacity-onset));
       // A beat that straddles the paste start in another voice is dropped too, so its notes let go of their links.
       for(const item of originalBeatsWithTicks)if(!output.includes(item.beat))for(const note of item.beat.notes)detachNote(note);
-      voice.beats=output;
-      output.forEach((beat,beatIndex)=>{beat.voice=voice;beat.index=beatIndex;beat.automations=beat.automations.filter(value=>!isGpMixAutomation(value));});
+      voice.beats=[];
+      for(const beat of output){voice.addBeat(beat);beat.automations=beat.automations.filter(value=>!isGpMixAutomation(value));}
       for(const saved of metadata.get(`${index}/${destVoice}`)??[]){
         const original=saved.beat,values=original.automations.filter(value=>!isGpMixAutomation(value)&&!value.syncPointValue),outside=!barPlacements.some(item=>item.length>0&&saved.tick>=item.tick&&saved.tick<item.tick+item.length),keepText=outside||!filters.texts,keepDiagram=outside||!filters.diagrams,keepTimer=outside||!filters.timers;
-        const needs=(keepText&&!!original.text)||(keepDiagram&&!!original.chordId)||(keepTimer&&original.showTimer)||values.length>0||(outside&&original.lyrics!==null);if(!needs)continue;let position=0;const destination=output.find(beat=>{const match=position===saved.tick;position+=rhythmTicks(beat,score.masterBars[index].calculateDuration(false));return match;});if(!destination)throw new Error('A retained destination annotation or automation has no exact beat onset after phrase reflow.');
+        const diagram=keepDiagram?getScaleDiagram(original):null;
+        const needs=(keepText&&!!original.text)||(keepDiagram&&(!!original.chordId||diagram!==null))||(keepTimer&&original.showTimer)||values.length>0||(outside&&original.lyrics!==null);if(!needs)continue;let position=0;const destination=output.find(beat=>{const match=position===saved.tick;position+=rhythmTicks(beat,score.masterBars[index].calculateDuration(false));return match;});if(!destination)throw new Error('A retained destination annotation or automation has no exact beat onset after phrase reflow.');
         if(destination!==original){
           if(keepText)destination.text=original.text;if(keepDiagram)destination.chordId=original.chordId;if(keepTimer)destination.showTimer=original.showTimer;if(outside&&original.lyrics)destination.lyrics=[...original.lyrics];destination.automations.unshift(...values.map(automation));
+          if(diagram)setScaleDiagram(destination,diagram);
         }
       }
     }
   }
   for(const point of existingMix){const carrier=beats(staff.bars[point.bar])[0];carrier.automations.push(automation(point.automation));}
   for(let repeat=0;repeat<parts.length;repeat++)if(filters.trackAutomations){
-    const location=(sourceTick:number)=>{let elapsed=0;const placement=placements.filter(item=>item.repeat===repeat&&item.length>0&&item.voice===target.voice).find(item=>{const match=sourceTick>=elapsed&&sourceTick<elapsed+item.length;elapsed+=item.length;return match;});if(!placement)throw new Error('A copied controller has no exact phrase position.');return {bar:placement.bar,ratio:(placement.tick+sourceTick-(elapsed-placement.length))/score.masterBars[placement.bar].calculateDuration(false)};};
+    const location=(sourceTick:number)=>{
+      let elapsed=0;const placement=placements.filter(item=>item.repeat===repeat&&item.length>0&&item.voice===target.voice).find(item=>{const match=sourceTick>=elapsed&&sourceTick<elapsed+item.length;elapsed+=item.length;return match;});
+      if(!placement)throw new Error('A copied controller has no exact phrase position.');
+      const master=score.masterBars[placement.bar],ratio=(placement.tick+sourceTick-(elapsed-placement.length))/master.calculateDuration(false);
+      checkFreeTimeAutomationPosition(master,ratio);
+      return {bar:placement.bar,ratio};
+    };
     for(const point of events[repeat].mix){const position=location(point.tick),value=Object.assign(automation(point.value),{ratioPosition:position.ratio}),carrier=beats(staff.bars[position.bar])[0];carrier.automations.push(value);recordChanges(carrier,target.track,changes);}
     for(const point of events[repeat].pedals){const position=location(point.tick),measure=staff.bars[position.bar];measure.sustainPedals.push(Object.assign(new model.SustainPedalMarker(),point.value,{bar:measure,ratioPosition:position.ratio}));if(point.value.pedalType!==model.SustainPedalMarkerType.Hold)pedals.add(staff);}
   }
@@ -364,6 +465,18 @@ function pastePhrase(score:model.Score,clip:MusicClip,source:model.Score,command
     }
   });
   const restoredTies=heldTies(heldStarts,heldEnds,survivingLinks);
+  const phraseEnds=new Map<number,model.Beat>();
+  if(exits.length)for(const placement of placements)if(placement.repeat===count-1&&placement.length)phraseEnds.set(placement.voice,placement.beat);
+  // The phrase may end with a written rest. Only search the first beat outside the pasted material.
+  for(const {note,exit} of exits){
+    if(!note.isStringed||note.isDead)continue;
+    const end=phraseEnds.get(note.beat.voice.index);
+    const beat=end&&adjacentBeat(end,1);
+    if(!beat||beat.graceType!==model.GraceType.None)continue;
+    const other=beat.notes.find(candidate=>candidate.isStringed&&!candidate.isDead&&candidate.string===note.string);
+    if(!other||survivingLinks.some(link=>link.kind===exit.kind&&(link.from===note.id||link.to===other.id)))continue;
+    survivingLinks.push({from:note.id,to:other.id,kind:exit.kind,slideOutType:exit.slideOutType??undefined});
+  }
   restoreNoteLinks(score,[...survivingLinks,...restoredTies]);
   validateLinks(score,survivingLinks.filter(l=>filteredRetained.includes(l)),false);
   validateLinks(score,pastedLinks);
@@ -404,7 +517,7 @@ function createTracks(score:model.Score,clip:MusicClip,planned:PasteDestination[
       const bar=new model.Bar(),key=reference?.bars[master.index];bar.clef=clefs[staffIndex].clef;bar.clefOttava=clefs[staffIndex].ottava;
       if(key){bar.keySignature=key.keySignature;bar.keySignatureType=key.keySignatureType;}
       const first=new model.Voice();for(let index=0;index<master.timeSignatureNumerator;index++){const rest=new model.Beat();rest.duration=master.timeSignatureDenominator;rest.isEmpty=false;first.addBeat(rest);}bar.addVoice(first);
-      for(let index=1;index<voices[staffIndex];index++){const voice=new model.Voice(),carrier=new model.Beat();carrier.isEmpty=true;voice.addBeat(carrier);bar.addVoice(voice);}
+      ensureVoiceSlots(bar,voices[staffIndex]);
       staff.addBar(bar);
     }});
   }
@@ -412,11 +525,11 @@ function createTracks(score:model.Score,clip:MusicClip,planned:PasteDestination[
 }
 
 /** Prepare one complete mutation on a detached destination; native history is root-owned. */
-export function preparePasteMusic(score:model.Score,command:ClipboardCommand):PreparedMusicPaste {
+export function preparePasteMusic(score:model.Score,command:ClipboardCommand,{preserveExitFingerings=false}:{preserveExitFingerings?:boolean}={}):PreparedMusicPaste {
   const clip=readMusicClip(command.clip),source=decode(clip),planned=plannedTracks(score,source,{...command,clip});
   const destination=clone(score),preserved=preserveObjects(destination);createTracks(destination,clip,planned);
   const mappings=targetAndMappings(destination,source,{...command,clip});
-  const result=clip.kind==='bars'?pasteBars(destination,clip,source,command,mappings):pastePhrase(destination,clip,source,command,mappings);finishFreshIds(result.score,preserved);return {...result,addedTracks:planned.length};
+  const result=clip.kind==='bars'?pasteBars(destination,clip,source,command,mappings):pastePhrase(destination,clip,source,command,mappings,preserveExitFingerings);finishFreshIds(result.score,preserved);return {...result,addedTracks:planned.length};
 }
 
 /**

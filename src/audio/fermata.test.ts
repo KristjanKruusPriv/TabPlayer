@@ -7,8 +7,35 @@ import { effectiveTempos, fermataEffectiveBpm, millisecondsAtTick } from './ferm
 import { loadInterchangeScore } from '../interchange/gp';
 import { music } from '../editor/fixtures';
 
+it('stretches just the held interval while a progressive tempo continues', () => {
+  const authored = [{tick:0,bpm:80,rampEndBpm:160},{tick:3840,bpm:160}];
+  const effective = effectiveTempos(authored,[{startTick:960,endTick:1920,length:0}]);
+  const beatTwo = 120000 / (80 + Math.sqrt(11200));
+  const beatThree = 240000 / (80 + Math.sqrt(16000));
+  const extra = (beatThree - beatTwo) * (1 / 0.66 - 1);
+  expect(millisecondsAtTick(960,effective)).toBeCloseTo(beatTwo,8);
+  expect(millisecondsAtTick(1920,effective)).toBeCloseTo(beatThree + extra,8);
+  expect(millisecondsAtTick(3840,effective)).toBeCloseTo(2000 + extra,8);
+});
+
 const settings = new Settings();
 const GPIF = 'Content/score.gpif';
+
+it('matches the native click times and WAV length for a fermata inside a progressive tempo ramp', () => {
+  const bytes = readFileSync(new URL('../interchange/fixtures/fermata-ramp-native-marked.gp', import.meta.url));
+  const plan = buildPlaybackPlan(loadInterchangeScore(bytes, settings), 1);
+  expect(plan.fermatas).toEqual([{ startTick: 1920, endTick: 2880, length: 0.5 }]);
+  const tempos = effectiveTempos(plan.tempos, plan.fermatas);
+  // First sample over the click threshold on each quarter in the native 44.1 kHz WAV.
+  const frames = [19, 30463, 56971, 109256, 131022, 151212, 170120, 187966,
+    204909, 221448, 237986, 254523, 271059, 288005, 305851, 324760,
+    344946, 366716, 390506, 417014, 447459, 480536, 513611, 546686];
+  expect(plan.durationTick).toBe(frames.length * plan.ppq);
+  for (const [beat, frame] of frames.entries()) {
+    expect(Math.abs(millisecondsAtTick(beat * plan.ppq, tempos) - frame / 44.1)).toBeLessThan(0.5);
+  }
+  expect(Math.abs(plan.durationMs * 44.1 - 579745)).toBeLessThan(1);
+});
 
 function loadProbe(bpm?: number, lengths?: number[]) {
   const raw = readFileSync(new URL('../interchange/fixtures/fermata-visible-120.gp8.gp', import.meta.url));

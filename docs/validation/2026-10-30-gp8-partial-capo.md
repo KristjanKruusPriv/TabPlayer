@@ -29,8 +29,8 @@ GP8 can set a capo on some strings only. TabPlayer had one capo per staff. This 
 
 ## Limits
 - **Why partial:**
-  - GP flag order, lowest string first, is an assumption: no GP8-written file with a partial capo was available;
-  - how GP8 numbers tab on covered strings is unconfirmed.
+  - In Guitar Pro 8.0.0 build 18, setting a partial capo on the lowest string wrote `100000`. Reopening that file in the same build reported the highest string instead and saving wrote `000001`. The clipboard validation records the native control and receiver comparison.
+  - On the same build, a D-standard lowest string with a fret-3 partial capo exported MIDI 38 for fret 0 and generated MIDI 43 for fret 5 in the copy MIDI. TabPlayer's model sounds MIDI 41 and 46, respectively. See `docs/validation/2026-11-13-gp8-clipboard-scope.md`.
 - **One per staff:** only one partial capo.
 - **Harmony:** the saved-chord context compares only the staff capo.
 - **Whole-neck capo edits:** they do not rebase trills, because that would change how existing logs replay.

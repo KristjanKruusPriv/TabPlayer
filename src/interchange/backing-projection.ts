@@ -5,6 +5,7 @@ import {selectScore} from '../export/selection';
 import {scoreFromJson} from '../model-clone';
 import {captureNoteLinks,restoreNoteLinks} from '../editor/links';
 import {copyGpInterchangeSource} from './gp';
+import {setGpAuthoredWidths} from './gp-view-widths';
 import {buildPlaybackPlan,validateBackingAnchors} from '../audio/plan';
 import {effectiveTempos} from '../audio/fermata';
 import {scoreTickToAudioMs} from '../audio/backing-timeline';
@@ -80,12 +81,15 @@ function projection(score:model.Score,backing:BackingSettings,selection:ExportSe
 }
 export function projectGpDocument(input:GpBackingProjectionInput):model.Score {
   const backing=input.settings.backing;
-  if(!input.backing||!backing){const selected=selectScore(detached(input.score),input.selection);clearBacking(selected);return selected;}
+  const first=input.selection.range?.first??0,last=input.selection.range?.last??input.score.masterBars.length-1;
+  const widths=input.settings.engraving.barWidths?.filter(({bar})=>bar>=first&&bar<=last).map(({bar,scale})=>({bar:bar-first,scale}))??[];
+  if(!input.backing||!backing){const selected=selectScore(detached(input.score),input.selection);clearBacking(selected);setGpAuthoredWidths(selected,widths);return selected;}
   guardBackingProcessing(backing);
   const asset=input.bytes??(backing.assetId==='embedded'?input.score.backingTrack?.rawAudioFile:null);
   if(!asset?.length)throw new Error('Current backing audio bytes are required for GP export.');
   const result=projection(input.score,backing,input.selection);
-  result.score.applyFlatSyncPoints(result.points);result.score.backingTrack=new model.BackingTrack();result.score.backingTrack.rawAudioFile=asset.slice();return result.score;
+  result.score.applyFlatSyncPoints(result.points);result.score.backingTrack=new model.BackingTrack();result.score.backingTrack.rawAudioFile=asset.slice();
+  setGpAuthoredWidths(result.score,widths);return result.score;
 }
 export function gpBackingSelectionIssue(score:model.Score,backing:BackingSettings|null,selection:ExportSelection):string|null {
   if(!backing)return null;

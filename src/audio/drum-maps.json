@@ -3190,9 +3190,13 @@
     {
       "id": "ggd-okw-brutal",
       "name": "GetGood Drums One Kit Wonder: Brutal",
-      "state": "unverified",
+      "state": "verified",
       "revision": 1,
-      "source": "Key numbers from a published note chart and an installed mapping file for the library's default mapping. They are not from the maker's documentation and have not been checked against the library itself.",
+      "checked": {
+        "date": "2026-11-28",
+        "against": "Installed GetGood Drums One Kit Wonder: Brutal with factory Invasion mapping in Kontakt 8.13.1 and its native Export Map file."
+      },
+      "source": "Key numbers verified against the installed kit’s factory Invasion mapping. The kit’s stack is available as a splash substitute.",
       "rows": [
         [
           29,
@@ -3609,9 +3613,13 @@
     {
       "id": "ggd-okw-metal",
       "name": "GetGood Drums One Kit Wonder: Metal",
-      "state": "unverified",
+      "state": "verified",
       "revision": 1,
-      "source": "Key numbers from a published note chart and a third-party lookup table (MIT licence) for the library's default mapping. They are not from the maker's documentation and have not been checked against the library itself.",
+      "checked": {
+        "date": "2026-11-28",
+        "against": "Installed GetGood Drums One Kit Wonder: Metal with factory Invasion mapping in Kontakt 8.13.1 and its native Export Map file."
+      },
+      "source": "Key numbers verified against the installed kit’s factory Invasion mapping. The right kick is the default. The left and double kick are optional alternatives.",
       "rows": [
         [
           29,
@@ -4048,9 +4056,13 @@
     {
       "id": "ggd-okw-nu-metal",
       "name": "GetGood Drums One Kit Wonder: Nu Metal",
-      "state": "unverified",
-      "revision": 1,
-      "source": "Key numbers from a published note chart and an installed mapping table for the library's default mapping. They are not from the maker's documentation and have not been checked against the library itself.",
+      "state": "verified",
+      "revision": 2,
+      "checked": {
+        "date": "2026-11-28",
+        "against": "Installed One Kit Wonder: Nu Metal factory Invasion mapping in Kontakt 8.13.1 and its native Export Map file."
+      },
+      "source": "Key numbers verified against the installed One Kit Wonder: Nu Metal factory Invasion mapping. The electric snare uses the kit’s side snare as a substitute.",
       "rows": [
         [
           29,
@@ -4094,7 +4106,7 @@
         ],
         [
           40,
-          27
+          31
         ],
         [
           41,
@@ -4433,8 +4445,7 @@
         [
           40,
           [
-            26,
-            31
+            26
           ]
         ],
         [
@@ -4454,27 +4465,13 @@
         [
           49,
           [
-            56,
             73
-          ]
-        ],
-        [
-          57,
-          [
-            56
           ]
         ],
         [
           97,
           [
-            57,
             74
-          ]
-        ],
-        [
-          98,
-          [
-            57
           ]
         ]
       ]
@@ -4482,9 +4479,13 @@
     {
       "id": "ggd-p5-matt-halpern",
       "name": "GetGood Drums P V Matt Halpern",
-      "state": "unverified",
-      "revision": 1,
-      "source": "Key numbers from a published note chart for the library's default mapping. They are not from the maker's documentation and have not been checked against the library itself.",
+      "state": "verified",
+      "revision": 2,
+      "checked": {
+        "date": "2026-11-28",
+        "against": "Installed GetGood Drums P V Matt Halpern with factory PV mapping in Kontakt 8.13.1 and its native Export Map file."
+      },
+      "source": "Key numbers verified against the installed kit’s factory PV mapping. Ride-edge notes use the ride bow because the kit has no separate ride-edge key.",
       "rows": [
         [
           29,
@@ -4604,7 +4605,7 @@
         ],
         [
           59,
-          59
+          62
         ],
         [
           60,
@@ -4728,7 +4729,7 @@
         ],
         [
           93,
-          59
+          62
         ],
         [
           94,
@@ -4899,13 +4900,9 @@
         [
           57,
           [
-            56
-          ]
-        ],
-        [
-          93,
-          [
-            58
+            56,
+            58,
+            59
           ]
         ],
         [

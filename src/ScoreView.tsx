@@ -4,8 +4,9 @@ import { AlphaTabApi, EngravingSettings, LayoutMode, SystemsLayoutMode, type mod
 import './tremolo-guard';
 import type { BeatTarget } from './project';
 import type { NativePlaybackController } from './audio/NativePlaybackController';
-import type { MusicSelection, VoiceAddress } from './editor/range-types';
-import { rangeEndFraction, rangeFromBeats, resolveSelectionBeats, resolveSelectionNotes, selectionForBars, selectionForTrack } from './editor/range-selection';
+import type { MusicPoint, MusicSelection, VoiceAddress } from './editor/range-types';
+import { fractionWithinBeat, rangeFromBeats, resolveSelectionBeats, resolveSelectionNotes, selectionForBars, selectionForTrack, selectionMeasureTicks, validateMusicSelection } from './editor/range-selection';
+import { rhythmTicks } from './editor/common';
 import { configureEngraving, type EngravingProjection } from './engraving/projection';
 import type { EngravingOverrides,PageLayout } from './engraving/types';
 import {engravingRenderKey,withoutStackingOffsets,type SystemSpan} from './engraving/system-gaps';
@@ -59,7 +60,7 @@ type Marker={x:number;y:number;w:number;h:number};
 type Band=Marker&{before?:boolean;after?:boolean};
 const noErrors:readonly ScoreError[]=[];
 type Handles={start:Marker&{target:BeatTarget};end:Marker&{target:BeatTarget}};
-type Drag={anchor:BeatTarget;last:BeatTarget;lanes:VoiceAddress[];bars?:Extract<MusicSelection,{kind:'bars'}>};
+type Drag={anchor:BeatTarget;last:BeatTarget|null;lanes:VoiceAddress[];bars?:Extract<MusicSelection,{kind:'bars'}>;fixed?:{edge:'start'|'end';point:MusicPoint};resize?:{point:MusicPoint;grid:number}};
 
 /** Design mode for bar widths: `scaleOf` is a bar's saved weight (1 is the default) and `onScale` records one edit. */
 export interface BarDesign {busy:boolean;/** The bar's weight now, and the weight it has with no width set here (1, or what an imported file gave it). */scaleOf:(bar:number)=>number;defaultOf:(bar:number)=>number;onScale:(bar:number,scale:number)=>void}
@@ -90,10 +91,10 @@ const accoladeOverlay=(plan:AccoladePlan,metrics:AccoladeMetrics,systems:readonl
 const defaultDisplay:ScoreDisplayPreferences={layout:'parchment',zoomMode:'manual'};
 const defaultPage:PageLayout={widthMm:210,heightMm:297,marginsMm:{top:15,right:15,bottom:15,left:15},scale:1,profile:'document'};
 
-export function ScoreView({holdDraw=false,score,track,zoom,profile,onSelect,playback,editorSelection=null,onEditorSelection,loop=null,projection,trackIds,documentEpoch=0,visibleTracks,engraving:engravingProp,editTarget,editString,editNoteIndex,editPendingFret=null,display=defaultDisplay,page:pageInput=defaultPage,onDisplayStatus,autoFit=false,onAutoFit,errors=noErrors,barDesign=null,symbols,noteEntry=null,onSystems,onFontStatus,onContextMenu}: {
+export function ScoreView({holdDraw=false,score,track,zoom,profile,onSelect,playback,editorSelection=null,onEditorSelection,selectionGrid,loop=null,projection,trackIds,documentEpoch=0,visibleTracks,engraving:engravingProp,editTarget,editString,editNoteIndex,editPendingFret=null,display=defaultDisplay,page:pageInput=defaultPage,onDisplayStatus,autoFit=false,onAutoFit,errors=noErrors,barDesign=null,symbols,noteEntry=null,onSystems,onFontStatus,onContextMenu}: {
   score:model.Score;track:number;zoom:number;profile:string;onSelect:(target:BeatTarget,string?:number,noteIndex?:number)=>void;
   playback:NativePlaybackController|null;
-  editorSelection?:MusicSelection|null;onEditorSelection?:(selection:MusicSelection|null)=>void;
+  editorSelection?:MusicSelection|null;onEditorSelection?:(selection:MusicSelection|null)=>void;selectionGrid?:()=>number;
   /** The bars a running loop plays, drawn as a bracket over them; none, none drawn. Redrawn when the loop or the layout changes, never per playback tick. */
   loop?:LoopPassage|null;
   projection?:EngravingProjection;visibleTracks?:number[];engraving?:EngravingOverrides;
@@ -433,22 +434,21 @@ export function ScoreView({holdDraw=false,score,track,zoom,profile,onSelect,play
     return passageBands(lookup,bars).flatMap(band=>{const rect=mapped({x:band.x,y:band.y,w:band.w,h:band.h},band.system);return rect&&[rect.x,rect.y,rect.w,rect.h].every(Number.isFinite)&&rect.w>0&&rect.h>0?[{...rect,before:band.continuesBefore||undefined,after:band.continuesAfter||undefined}]:[];});
   };
   /** The selected passage, rendered beats `first` to `last`: whole bars between, the edge beats at its ends. */
-  const selectionBands=(first:model.Beat,last:model.Beat,toFraction?:number):Band[]=>{
+  const selectionBands=(first:model.Beat,last:model.Beat,fromFraction?:number,toFraction?:number):Band[]=>{
     const a=first.voice.bar.index,b=last.voice.bar.index;
-    return bandsOf(Array.from({length:Math.max(0,b-a+1)},(_,i)=>({bar:a+i,...(i===0?{from:first}:{}),...(i===b-a?{to:last,...toFraction===undefined?{}:{toFraction}}:{})})));
+    return bandsOf(Array.from({length:Math.max(0,b-a+1)},(_,i)=>({bar:a+i,...(i===0?{from:first,fromFraction}:{}),...(i===b-a?{to:last,toFraction}:{})})));
   };
-  /** Where a range of the current selection ends inside its last beat, so the band stops there and not at the beat's edge. */
-  const partialEnd=():number|undefined=>{const selected=current.current.editorSelection;return selected?.kind==='range'?rangeEndFraction(current.current.score,selected.range):undefined;};
+  const partialEdge=(beat:model.Beat,edge:'start'|'end')=>{const selected=current.current.editorSelection;return selected?.kind==='range'?fractionWithinBeat(beat,selected.range[edge]):undefined;};
   const placeHandles=(event:PlaybackHighlightChangeEventArgs)=>{
     setRangeBlocks([]);
     if(rendering.current||!event.startBeat||!event.endBeat||!event.startBeatBounds||!event.endBeatBounds){setHandles(null);return;}
     const first=canonicalBeat(event.startBeat),last=canonicalBeat(event.endBeat);
     if(!first||!last||event.startBeatBounds.beat!==event.startBeat||event.endBeatBounds.beat!==event.endBeat){setHandles(null);return;}
     if(presentation.current.physical&&(!(api.current?.boundsLookup?.findBeats(event.startBeat)??[]).includes(event.startBeatBounds)||!(api.current?.boundsLookup?.findBeats(event.endBeat)??[]).includes(event.endBeatBounds))){setHandles(null);return;}
-    const start=mapped(event.startBeatBounds.realBounds,beatSystem(event.startBeat)),end=mapped(event.endBeatBounds.realBounds,beatSystem(event.endBeat));
-    const part=partialEnd();
-    setHandles(start&&end?{start:{...start,target:address(first)},end:{...end,x:end.x+end.w*(part??1),target:address(last)}}:null);
-    setRangeBlocks(selectionBands(event.startBeat,event.endBeat,part));
+    const from=partialEdge(first,'start'),to=partialEdge(last,'end');
+    const start=mapped(from===undefined?event.startBeatBounds.realBounds:beatSpanOf(event.startBeatBounds),beatSystem(event.startBeat)),end=mapped(to===undefined?event.endBeatBounds.realBounds:beatSpanOf(event.endBeatBounds),beatSystem(event.endBeat));
+    setHandles(start&&end?{start:{...start,x:start.x+start.w*(from??0),target:address(first)},end:{...end,x:end.x+end.w*(to??1),target:address(last)}}:null);
+    setRangeBlocks(selectionBands(event.startBeat,event.endBeat,from,to));
   };
   /** The bracket over the bars a running loop plays. Where the loop begins or ends inside a bar its edge falls on the beat the plan reaches there; without a plan row to say, it takes the whole bar. */
   refreshLoop.current=()=>{
@@ -477,15 +477,16 @@ export function ScoreView({holdDraw=false,score,track,zoom,profile,onSelect,play
         clearHighlight(view);
         setMarkers(resolveSelectionNotes(current.current.score,selected).filter(note=>current.current.tracks.includes(note.beat.voice.bar.staff.track.index)).flatMap(source=>{const note=renderedNote(source);return note?(view.boundsLookup?.findBeats(note.beat)??[]).filter(bounds=>bounds.beat===note.beat).flatMap(bounds=>(bounds.notes??[]).filter(bound=>bound.note===note).flatMap(bound=>{const rect=mapped(bound.noteHeadBounds,bounds.barBounds?.masterBarBounds?.staffSystemBounds);return rect?[rect]:[];})):[];}));return;
       }
-      const beats=resolveSelectionBeats(current.current.score,selected).filter(beat=>current.current.tracks.includes(beat.voice.bar.staff.track.index)).sort((a,b)=>a.voice.bar.index-b.voice.bar.index||a.displayStart-b.displayStart||a.voice.bar.staff.track.index-b.voice.bar.staff.track.index||a.voice.bar.staff.index-b.voice.bar.staff.index||a.voice.index-b.voice.index||a.index-b.index);
+      const beats=resolveSelectionBeats(current.current.score,selected,true).filter(beat=>current.current.tracks.includes(beat.voice.bar.staff.track.index)).sort((a,b)=>a.voice.bar.index-b.voice.bar.index||a.displayStart-b.displayStart||a.voice.bar.staff.track.index-b.voice.bar.staff.track.index||a.voice.bar.staff.index-b.voice.bar.staff.index||a.voice.index-b.voice.index||a.index-b.index);
       if(!beats.length){clearHighlight(view);return;}
       const source=beats.find(beat=>beat.voice.bar.staff.track.index===current.current.track)??beats[0],lane=address(source),laneBeats=beats.filter(beat=>sameLane(address(beat),lane)),first=renderedBeat(laneBeats[0]),last=renderedBeat(laneBeats[laneBeats.length-1]);
       if(!first||!last){clearHighlight(view);return;}
       const startBeatBounds=view.boundsLookup?.findBeat(first),endBeatBounds=view.boundsLookup?.findBeat(last);
       if(startBeatBounds?.beat!==first||endBeatBounds?.beat!==last){clearHighlight(view);return;}
       view.highlightPlaybackRange(first,last);
-      // In a page layout a range ending inside one beat is shown as that whole beat; the selection summary says where it really ends.
-      if(first===last&&(partialEnd()===undefined||presentation.current.physical)){const rect=mapped(beatSpanOf(startBeatBounds),beatSystem(first));setMarkers(rect?[rect]:[]);if(selected.kind==='bars')setRangeBlocks(selectionBands(first,last));}else if(!presentation.current.physical)placeHandles({startBeat:first,endBeat:last,startBeatBounds,endBeatBounds});
+      const partial=first===last&&(partialEdge(source,'start')!==undefined||partialEdge(source,'end')!==undefined);
+      if(first===last&&!partial){const rect=mapped(beatSpanOf(startBeatBounds),beatSystem(first));setMarkers(rect?[rect]:[]);if(selected.kind==='bars')setRangeBlocks(selectionBands(first,last));}
+      else placeHandles({startBeat:first,endBeat:last,startBeatBounds,endBeatBounds});
     } catch {clearHighlight(view);}
   };
   useEffect(()=>{
@@ -504,11 +505,44 @@ export function ScoreView({holdDraw=false,score,track,zoom,profile,onSelect,play
     setSurfaceClass(container.current?.querySelector('.at-surface')?.className??'');
     let chunks:ScreenRenderChunk[]=[],collecting=false,generation:typeof layoutCurrent.current|null=null,planned:{plan:AccoladePlan|null;metrics:AccoladeMetrics}|null=null;
     const publish=(next:MusicSelection|null)=>{published.current=next;current.current.editorSelection=next;current.current.onEditorSelection?.(next);};
-    const chooseRange=(from:BeatTarget,to:BeatTarget,lanes:VoiceAddress[])=>{try{publish({kind:'range',range:rangeFromBeats(current.current.score,from,to,lanes)});}catch{return false;}return true;};
-    const move=(beat:model.Beat)=>{
-      const active=drag.current,source=canonicalBeat(beat);if(!active||!source)return;const to=address(source);if(!sameLane(active.anchor,to)||sameBeat(active.last,to))return;
+    const chooseRange=(from:BeatTarget,to:BeatTarget,lanes:VoiceAddress[],fixed?:Drag['fixed'])=>{
+      try{
+        const range=rangeFromBeats(current.current.score,from,to,lanes);
+        if(fixed){
+          const direction=to.bar-from.bar||to.beat-from.beat;
+          range[direction===0?fixed.edge:direction>0?'start':'end']=fixed.point;
+        }
+        publish({kind:'range',range});return true;
+      }catch{return false;}
+    };
+    const move=(beat:model.Beat,clientX?:number)=>{
+      const active=drag.current,source=canonicalBeat(beat);if(!active||!source)return;
+      const to=address(source);if(!sameLane(active.anchor,to))return;
+      const resize=active.resize,root=wrapper.current,score=current.current.score;
+      if(resize&&clientX!==undefined&&root){
+        const master=source.voice.bar.masterBar,measure=master.calculateDuration(false),length=rhythmTicks(source,measure);
+        if(length>resize.grid){
+          const bound=view.boundsLookup?.findBeats(beat)?.find(item=>item.beat===beat);
+          const box=bound?mapped(beatSpanOf(bound),bound.barBounds?.masterBarBounds?.staffSystemBounds):null;
+          const fraction=box?.w?(clientX-root.getBoundingClientRect().left-box.x)/box.w:-1;
+          if(fraction>=0&&fraction<=1){
+            const written=fraction*length,gridTick=Math.floor(written/resize.grid)*resize.grid;
+            const nextTick=Math.min(gridTick+resize.grid,length);
+            const startTick=source.voice.beats.slice(0,source.index).reduce((sum,item)=>sum+rhythmTicks(item,measure),0);
+            const tick=startTick+(written-gridTick<nextTick-written?gridTick:nextTick);
+            const point=tick===selectionMeasureTicks(score,to.bar,active.lanes)&&score.masterBars[to.bar+1]?{bar:to.bar+1,tick:0}:{bar:to.bar,tick};
+            const follows=(point.bar-resize.point.bar||point.tick-resize.point.tick)>0;
+            const next:MusicSelection={kind:'range',range:{start:follows?resize.point:point,end:follows?point:resize.point,lanes:active.lanes}};
+            const selected=current.current.editorSelection;
+            if(selected?.kind==='range'&&selected.range.start.bar===next.range.start.bar&&selected.range.start.tick===next.range.start.tick&&selected.range.end.bar===next.range.end.bar&&selected.range.end.tick===next.range.end.tick)return;
+            try{validateMusicSelection(score,next);publish(next);active.last=null;}catch{ /* An edge cannot collapse the range. */ }
+            return;
+          }
+        }
+      }
+      if(active.last&&sameBeat(active.last,to))return;
       if(active.bars){publish(selectionForBars(current.current.score,active.bars.tracks,Math.min(active.anchor.bar,to.bar),Math.max(active.anchor.bar,to.bar)));active.last=to;}
-      else if(chooseRange(active.anchor,to,active.lanes))active.last=to;
+      else if(chooseRange(active.anchor,to,active.lanes,active.fixed))active.last=to;
     };
     const pressSourceY=()=>{
       const press=pressPoint.current;if(!press)return null;
@@ -555,7 +589,7 @@ export function ScoreView({holdDraw=false,score,track,zoom,profile,onSelect,play
       const press=pressPoint.current,hit=press?lookupAt(press.x,press.y):null,other=hit&&hit.beat.voice.bar!==beat.voice.bar?hit:null;
       redirected=!!other;downBeat(other?other.beat:beat);if(other?.note)downNote(other.note);
     };
-    const subscriptions=[view.beatMouseDown.on(downPressed),view.noteMouseDown.on(note=>{if(!redirected)downNote(note);}),view.beatMouseMove.on(move),view.beatMouseUp.on(()=>{drag.current=null;}),view.renderStarted.on(()=>{
+    const subscriptions=[view.beatMouseDown.on(downPressed),view.noteMouseDown.on(note=>{if(!redirected)downNote(note);}),view.beatMouseMove.on(beat=>{if(!drag.current?.resize)move(beat);}),view.beatMouseUp.on(()=>{drag.current=null;}),view.renderStarted.on(()=>{
       collecting=true;chunks=[];layoutPartials.current=[];failedPieces.current=new Set();paintedPieces.current=new Set();generation=layoutCurrent.current;planned=accolade.current??{plan:null,metrics:accoladeMetrics(view.settings)};rendering.current=true;setOverlay(null);setCompleted(previous=>previous&&previous===failedCompletion.current?previous:null);setCaret(null);setMarkers([]);setHandles(null);setRangeBlocks([]);setLoopBlocks([]);setErrorBlocks([]);setDiagramBlocks([]);setOpenDiagram(null);adapter.renderStarted();
     }),view.renderer.partialLayoutFinished.on(event=>{
       layoutPartials.current.push({id:event.id,x:event.x,y:event.y,width:event.width,height:event.height,firstMasterBarIndex:event.firstMasterBarIndex,lastMasterBarIndex:event.lastMasterBarIndex});
@@ -576,7 +610,17 @@ export function ScoreView({holdDraw=false,score,track,zoom,profile,onSelect,play
       if(view.settings.core.enableLazyLoading){paintVisible(view);scheduleAheadRef.current(view);}
     }),view.playbackRangeHighlightChanged.on(event=>{if(current.current.editorSelection&&current.current.editorSelection.kind!=='notes')placeHandles(event);})];
     const mouseMove=(event:MouseEvent)=>{
-      if(!drag.current)return;const physical=presentation.current.physical;if(physical&&wrapper.current){const rect=wrapper.current.getBoundingClientRect(),hit=hitTestScreenPages(physical.pagination,physical.arrangement,{x:event.clientX-rect.left,y:event.clientY-rect.top},current.current.editTarget);if(hit)move(hit.beat);return;}if(layoutCurrent.current.sourcePhysical)return;const bounds=view.uiFacade.getOffset(null,view.canvasElement),beat=lookupAt(event.clientX,event.clientY,drag.current.anchor)?.beat??view.boundsLookup?.getBeatAtPos(event.clientX+window.scrollX-bounds.x,event.clientY+window.scrollY-bounds.y);if(beat)move(beat);
+      const active=drag.current;if(!active)return;
+      const physical=presentation.current.physical;
+      if(physical&&wrapper.current){
+        const rect=wrapper.current.getBoundingClientRect(),hit=hitTestScreenPages(physical.pagination,physical.arrangement,{x:event.clientX-rect.left,y:event.clientY-rect.top},active.anchor);
+        if(hit)move(hit.beat,event.clientX);
+        return;
+      }
+      if(layoutCurrent.current.sourcePhysical)return;
+      const bounds=view.uiFacade.getOffset(null,view.canvasElement);
+      const beat=lookupAt(event.clientX,event.clientY,active.anchor)?.beat??view.boundsLookup?.getBeatAtPos(event.clientX+window.scrollX-bounds.x,event.clientY+window.scrollY-bounds.y);
+      if(beat)move(beat,event.clientX);
     };
     const mouseUp=()=>{drag.current=null;pressPoint.current=null;};document.addEventListener('mousemove',mouseMove);document.addEventListener('mouseup',mouseUp);
     return ()=>{unhookCheck();emptied?.disconnect();for(const dispose of subscriptions)dispose();document.removeEventListener('mousemove',mouseMove);document.removeEventListener('mouseup',mouseUp);adapter.dispose();playbackPresentation.current=null;roots.current.clear();view.destroy();api.current=null;loaded.current=null;};
@@ -831,8 +875,13 @@ export function ScoreView({holdDraw=false,score,track,zoom,profile,onSelect,play
     if(entry&&hit){event.preventDefault();event.stopPropagation();event.currentTarget.focus({preventScroll:true});drag.current=null;setGhost(null);entry.onHit(hit.target,hit.step,{chord:event.shiftKey});return;}event.preventDefault();event.currentTarget.focus({preventScroll:true});modifiers.current={shift:event.shiftKey,toggle:event.ctrlKey||event.metaKey,detail:event.detail};drag.current=null;};
   const resize=(edge:'start'|'end',event:ReactMouseEvent)=>{
     event.preventDefault();event.stopPropagation();if(event.button!==0||!handles||!editorSelection||editorSelection.kind==='notes')return;
-    const fixed=handles[edge==='start'?'end':'start'].target;
+    const other=edge==='start'?'end':'start',fixed=handles[other].target;
     drag.current={anchor:fixed,last:handles[edge].target,lanes:editorSelection.kind==='range'?editorSelection.range.lanes:[{track:fixed.track,staff:fixed.staff,voice:fixed.voice}],...(editorSelection.kind==='bars'?{bars:editorSelection}:{})};
+    if(editorSelection.kind==='range'){
+      const beat=score.tracks[fixed.track].staves[fixed.staff].bars[fixed.bar].voices[fixed.voice].beats[fixed.beat],point=editorSelection.range[other];
+      if(fractionWithinBeat(beat,point)!==undefined)drag.current.fixed={edge:other,point};
+      if(selectionGrid)drag.current.resize={point,grid:selectionGrid()};
+    }
   };
   const physicalDown=(event:ReactMouseEvent)=>{
     if(event.button!==0||!pagination||!arrangement||!wrapper.current)return;

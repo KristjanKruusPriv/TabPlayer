@@ -18,7 +18,9 @@ export function crossingBeat(voice:model.Voice,expected:number):number {
     if(start<expected&&start+length>expected){crossing=index;break;}
     start+=length;
   }
-  return crossing>=0&&crossing===trimStart(voice,expected)?crossing:-1;
+  // Existing Trim to fit edits remove crossing beats with dead notes or trills.
+  if(crossing<0||voice.beats[crossing].notes.some(note=>note.isDead||note.isTrill))return -1;
+  return crossing===trimStart(voice,expected)?crossing:-1;
 }
 
 /**

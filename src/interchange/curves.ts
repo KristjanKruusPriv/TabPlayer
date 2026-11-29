@@ -100,7 +100,7 @@ const noteAddress=(note:model.Note):Address=>({...beatAddress(note.beat),note:no
 const attributes=(address:Address,prefix='')=>({[`${prefix}bar`]:String(address.bar),[`${prefix}voice`]:String(address.voice),[`${prefix}beat`]:String(address.beat),...address.note>=0?{[`${prefix}note`]:String(address.note)}:{}});
 
 /** Where the file's own Bars, Voices, Beats and Notes lists place each id. An id listed twice has no place. */
-function placement(full:Document) {
+export function gpifPlacement(full:Document) {
   const list=(node:Element,name:string)=>(kids(node,name)[0]?.textContent??'').trim().split(/\s+/).filter(Boolean);
   const bars=new Map<string,{master:number;position:number}|null>(),voices=new Map<string,{bar:string;order:number}|null>(),beats=new Map<string,{voice:string;order:number}|null>(),notes=new Map<string,{beat:string;order:number}|null>();
   const put=<T,>(map:Map<string,T|null>,id:string,value:T)=>{if(id!=='-1')map.set(id,map.has(id)?null:value);};
@@ -115,6 +115,69 @@ function placement(full:Document) {
     const beat=beats.get(beatId),voice=beat&&voices.get(beat.voice),bar=voice&&bars.get(voice.bar);
     return beat&&voice&&bar?{bar:bar.master,voice:voice.order,beat:beat.order,note,staff:bar.position}:undefined;
   };
+}
+
+/** Restore the explicit hold in a native three-point pre-bend release. */
+export function restoreGpBendHolds(doc:Document,staves:model.Staff[]):void {
+  let where:ReturnType<typeof gpifPlacement>|undefined;
+  for(const node of section(doc,'Notes','Note')){
+    const fields=kids(kids(node,'Properties')[0],'Property');
+    if(!fields.some(field=>field.getAttribute('name')==='Bended'))continue;
+    const read=(name:string)=>number(kids(fields.find(field=>field.getAttribute('name')===`Bend${name}`),'Float')[0]?.textContent??null);
+    const origin=read('OriginValue')/25,middle=read('MiddleOffset1');
+    if(origin<=0||origin>maxCurveValue||read('MiddleValue')/25!==origin||read('DestinationValue')!==0
+      ||read('OriginOffset')!==0||read('DestinationOffset')!==100||middle<=0||middle>=100||read('MiddleOffset2')!==middle)continue;
+    const at=(where??=gpifPlacement(doc))(node.getAttribute('id'),true);
+    const note=at&&staves[at.staff]?.bars[at.bar]?.voices[at.voice]?.beats[at.beat]?.notes[at.note];
+    const points=note?.bendPoints;
+    // The stock release glyph draws only two points. A custom curve keeps the midpoint in rendering and playback.
+    if(note?.bendType===model.BendType.PrebendRelease&&points?.length===2&&points[0].offset===0&&points[0].value===origin
+      &&points[1].offset===60&&points[1].value===0){
+      note.bendType=model.BendType.Custom;
+      points.splice(1,0,new model.BendPoint(middle*60/100,origin));
+    }
+  }
+}
+
+/** Native GPIF stores pitch offsets in cents. AlphaTab truncates them to 25-cent units. */
+export function restoreNativeClipboardCurves(doc:Document,where:ReturnType<typeof gpifPlacement>,staves:model.Staff[]) {
+  const locate=(id:string|null,isNote:boolean)=>{
+    const a=where(id,isNote);
+    const beat=a&&staves[a.staff]?.bars[a.bar]?.voices[a.voice]?.beats[a.beat];
+    return isNote&&a?beat?.notes[a.note]:beat;
+  };
+  const points=(field:(name:string)=>string|null,whammy:boolean)=>{
+    const point=(offset:string,value:string)=>new model.BendPoint(number(field(offset))*60/100,number(field(value))/25);
+    const first=point('OriginOffset','OriginValue'),last=point('DestinationOffset','DestinationValue');
+    const middle=point('MiddleOffset1','MiddleValue'),other=point('MiddleOffset2','MiddleValue');
+    const raw=[first,middle,other,last];
+    if(!raw.some(p=>!Number.isInteger(p.value)))return;
+    const kind=whammy?model.WhammyType.Custom:model.BendType.Custom;
+    try{checkCurve(whammy,{type:kind,style:model.BendStyle.Default,points:raw});}catch{return;}
+    const collinear=(p:model.BendPoint)=>(p.value-first.value)*(last.offset-first.offset)===(last.value-first.value)*(p.offset-first.offset);
+    if(last.offset>first.offset&&collinear(middle)&&collinear(other))return [first,last];
+    return middle.offset===other.offset?[first,middle,last]:raw;
+  };
+  for(const node of section(doc,'Notes','Note')){
+    const fields=kids(kids(node,'Properties')[0],'Property');
+    if(!fields.some(p=>p.getAttribute('name')==='Bended'))continue;
+    const curve=points(name=>kids(fields.find(p=>p.getAttribute('name')===`Bend${name}`),'Float')[0]?.textContent??null,false);
+    if(!curve)continue;
+    const note=locate(node.getAttribute('id'),true);
+    if(!(note instanceof model.Note))continue;
+    note.bendType=model.BendType.Custom;note.bendPoints=null;note.maxBendPoint=null;
+    for(const p of curve)note.addBendPoint(p);
+  }
+  for(const node of section(doc,'Beats','Beat')){
+    const whammy=kids(node,'Whammy')[0];
+    if(!whammy)continue;
+    const curve=points(name=>whammy.getAttribute(name[0].toLowerCase()+name.slice(1)),true);
+    if(!curve)continue;
+    const beat=locate(node.getAttribute('id'),false);
+    if(!(beat instanceof model.Beat))continue;
+    beat.whammyBarType=model.WhammyType.Custom;beat.whammyBarPoints=null;beat.maxWhammyPoint=null;beat.minWhammyPoint=null;
+    for(const p of curve)beat.addWhammyBarPoint(p);
+  }
 }
 function sameAddress(found:(Address&{staff:number})|undefined,staff:number,node:Element,prefix=''):boolean {
   const note=node.getAttribute(`${prefix}note`);
@@ -251,8 +314,8 @@ function readCurve(node:Element,whammy:boolean):Curve {
  */
 export function readGpifCurves(score:model.Score,doc:Document,xml:string):void {
   const staves=score.tracks.flatMap(track=>track.staves);
-  let notes!:Map<string|null,Element>,beats!:Map<string|null,Element>,where!:ReturnType<typeof placement>,ready=false;
-  const written=()=>{if(!ready){const full=new DOMParser().parseFromString(xml,'application/xml');notes=byId(full,'Notes','Note');beats=byId(full,'Beats','Beat');where=placement(full);ready=true;}};
+  let notes!:Map<string|null,Element>,beats!:Map<string|null,Element>,where!:ReturnType<typeof gpifPlacement>,ready=false;
+  const written=()=>{if(!ready){const full=new DOMParser().parseFromString(xml,'application/xml');notes=byId(full,'Notes','Note');beats=byId(full,'Beats','Beat');where=gpifPlacement(full);ready=true;}};
   let total=0;
   const touched=new Set<model.Note>(),beatsTouched=new Set<model.Beat>(),slurs:{staff:model.Staff;node:Element}[]=[];
   const stale=(reason:string)=>console.warn(`Skipped an item in the GP file that no longer matches its music: ${reason}`);

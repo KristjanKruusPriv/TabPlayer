@@ -117,3 +117,9 @@ Help: the MIDI input section gained a paragraph (en, et, de) using catalog refer
 - No first-channel setting: a device on channels 11 to 16 is unmapped and placed by the fingering rule (with a notice and a count).
 - `lowestFirst` assumes a 6-string device; a 7-string MIDI guitar on a 7-string track should use `highestFirst`.
 - After two undos the next chord lands on the next beat, not the first (slice 2 behaviour: the cursor-restore mark covers only the last chord).
+
+## 2026-11-28 Windows input check
+
+- The current native `MidiInState` backend listed zero system input ports without error. The Windows software output check is recorded in [MIDI output validation](2026-11-07-gp8-midi-out.md#2026-11-28-windows-output-check).
+- The desktop input and score-entry checks passed with injected test-port messages. The guitar driver also verified both channel orders, refusal and fallback behavior, undo, Reset, and ordinary fingering with mapping off. The driver now dismisses the native WebView2 dropdown after Playwright sets its value, so the Escape that follows reaches Preferences.
+- All four native input integration tests and 146 focused frontend MIDI tests passed. Physical capture, the mapping used by a real MIDI guitar, sensitivity while playing and hardware disconnect recovery still need a connected device.

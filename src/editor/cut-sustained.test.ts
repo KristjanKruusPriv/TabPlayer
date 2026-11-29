@@ -9,7 +9,8 @@ import { scoreFromJson } from '../model-clone';
 import { en,et,de } from '../i18n';
 import { music } from './fixtures';
 import { applyRangeEdit } from './range-edits';
-import { makeMusicClip } from './clipboard-source';
+import { makeMusicClip,scoreFromMusicClip } from './clipboard-source';
+import { guitarProCopyScore } from './gp8-clipboard';
 import { preparePasteMusic } from './clipboard-paste';
 import { rhythmTicks } from './common';
 import { captureNoteLinks,restoreNoteLinks } from './links';
@@ -87,19 +88,84 @@ it('a tuplet beat is cut into the same tuplet and the group keeps its length',()
   const pieces=beatsOf(reopened);expect(pieces.map(piece=>[piece.duration,piece.tupletNumerator,piece.tupletDenominator,piece.notes.length])).toEqual([[16,3,2,0],[16,3,2,1]]);expect(total(reopened)).toBe(320);
   expect(()=>cut(fresh(score),range([0,0],[0,1]))).toThrow(/exact written length/);
 });
-it('a cut on a triplet position inside a plain note is refused with its reason',()=>{
-  const score=sustained(2,0,0);expect(()=>cut(score,range([0,0],[0,640]))).toThrow(/exact written length/);
+it('cuts at a third of a plain half note and refuses an unsupported smaller triplet position',()=>{
+  const score=sustained(2,0,0);
+  expect(()=>cut(score,range([0,0],[0,320]))).toThrow(/exact written length/);
+  cut(score,range([0,0],[0,640]));
+  expect(beatsOf(score).map(beat=>[beat.duration,beat.tupletNumerator,beat.tupletDenominator,beat.notes.length]))
+    .toEqual([[4,3,2,0],[2,3,2,1]]);
+  expect(total(score)).toBe(1920);
 });
 it('a dotted half cut off its first eighth is written in plain values and the total stays',()=>{
   const score=sustained(2,1,0);cut(score,range([0,0],[0,480]));
   expect(shapes(score)).toEqual([[8,0,0],[2,0,1],[8,0,1]].slice(0,3));expect(total(score)).toBe(2880);
 });
+it('copies and cuts at the end of a double-dotted sixty-fourth in another voice',()=>{
+  const score=sustained(4,0,3),staff=score.tracks[0].staves[0],lower=new model.Voice();
+  const edge=Object.assign(new model.Beat(),{duration:64,dots:2,isEmpty:false});
+  edge.addNote(Object.assign(new model.Note(),{string:6,fret:1}));
+  lower.addBeat(edge);staff.bars[0].addVoice(lower);
+  for(const bar of staff.bars.slice(1)){
+    const voice=new model.Voice();
+    voice.addBeat(Object.assign(new model.Beat(),{duration:1,isEmpty:false}));
+    bar.addVoice(voice);
+  }
+  const source=fresh(score),before=json(source),selection=range([0,0],[0,105],[0,1]),settings=new Settings();
+  const copied=makeMusicClip(source,selection,'singleTrack'),clip=scoreFromMusicClip(copied);
+  expect(shapes(clip)).toEqual([[64,2,1]]);
+  expect(shapes(clip,0,1)).toEqual([[64,2,1]]);
+  const stage=guitarProCopyScore(copied),staged=loadInterchangeScore(stage.bytes,settings);
+  expect(stage.beats).toBe(1);
+  expect(shapes(staged)[0]).toEqual([64,2,1]);
+  expect(shapes(staged,0,1)[0]).toEqual([64,2,1]);
+  expect(json(source)).toBe(before);
+
+  const upperBefore=sounding(source);
+  const remainder=upperBefore.map((span,index)=>index===0?[105,...span.slice(1)]:span);
+  expect(cut(source,selection)).toBe(true);
+  expect(total(source)).toBe(3840);
+  expect(sounding(source)).toEqual(remainder);
+  const reopened=loadInterchangeScore(exportGpInterchange(source,settings),settings);
+  expect(sounding(reopened)).toEqual(remainder);
+  expect(shapes(reopened)[0]).toEqual([64,2,0]);
+});
 const whole=(score:model.Score)=>json(score);
 it('a refused cut leaves the whole score exactly as it was, even when its first edge could have been cut',()=>{
   const score=sustained(2,1,0),before=whole(score);
   expect(()=>cut(score,range([0,480],[0,1000]))).toThrow(/no exact written length/);expect(whole(score)).toBe(before);
-  const bent=sustained(2,0,0),note=beatsOf(bent)[0].notes[0];note.bendType=model.BendType.Bend;note.addBendPoint(new model.BendPoint(0,0));note.addBendPoint(new model.BendPoint(60,4));
+  const bent=sustained(2,0,0),note=beatsOf(bent)[0].notes[0];note.bendType=model.BendType.Bend;note.bendStyle=model.BendStyle.Fast;note.addBendPoint(new model.BendPoint(0,0));note.addBendPoint(new model.BendPoint(60,4));
   const bentBefore=whole(bent);expect(()=>cut(bent,range([0,0],[0,480]))).toThrow(/bent note/);expect(whole(bent)).toBe(bentBefore);
+});
+it('cuts time from the middle of a straight bend and preserves both surviving pitch curves',()=>{
+  const score=sustained(1),note=beatsOf(score)[0].notes[0];note.bendType=model.BendType.Bend;note.addBendPoint(new model.BendPoint(0,0));note.addBendPoint(new model.BendPoint(60,8));
+  expect(cut(score,range([0,960],[0,2880]))).toBe(true);
+  expect(shapes(score)).toEqual([[4,0,1],[2,0,0],[4,0,1]]);
+  const [head,,tail]=beatsOf(score);
+  expect(head.notes[0].bendPoints?.map(point=>point.value)).toEqual([0,2]);
+  expect(tail.notes[0].bendPoints?.map(point=>point.value)).toEqual([6,8]);
+  expect(tail.notes[0].isTieDestination).toBe(false);
+});
+it('cuts the middle of a whammy dive without applying the removed curve to the rest',()=>{
+  const score=sustained(1),beat=beatsOf(score)[0];beat.whammyBarType=model.WhammyType.Dive;
+  beat.addWhammyBarPoint(new model.BendPoint(0,0));beat.addWhammyBarPoint(new model.BendPoint(60,-8));
+  expect(cut(score,range([0,960],[0,2880]))).toBe(true);
+  expect(shapes(score)).toEqual([[4,0,1],[2,0,0],[4,0,1]]);
+  const [head,silence,tail]=beatsOf(score);
+  expect(head.whammyBarPoints?.map(point=>point.value)).toEqual([0,-2]);
+  expect(silence.whammyBarPoints).toBeNull();
+  expect(tail.whammyBarPoints?.map(point=>point.value)).toEqual([-6,-8]);
+  expect(tail.notes[0].isTieDestination).toBe(false);
+});
+it('keeps the release as a new attack after cutting the turning point out of a bend',()=>{
+  const score=sustained(1),note=beatsOf(score)[0].notes[0];note.bendType=model.BendType.BendRelease;
+  for(const [offset,value] of [[0,0],[30,4],[60,0]])note.addBendPoint(new model.BendPoint(offset,value));
+  expect(cut(score,range([0,960],[0,2880]))).toBe(true);
+  const [head,rest,tail]=beatsOf(score);
+  expect(shapes(score)).toEqual([[4,0,1],[2,0,0],[4,0,1]]);
+  expect(head.notes[0].bendPoints?.map(point=>point.value)).toEqual([0,2]);
+  expect(rest.notes).toEqual([]);
+  expect(tail.notes[0].bendPoints?.map(point=>point.value)).toEqual([2,0]);
+  expect(tail.notes[0].isTieDestination).toBe(false);
 });
 it('grace notes before a cut attack go with it and the tail stays',()=>{
   const score=sustained(1),voice=score.tracks[0].staves[0].bars[0].voices[0],grace=new model.Beat();grace.graceType=model.GraceType.BeforeBeat;grace.duration=16;grace.isEmpty=false;const note=new model.Note();note.string=3;note.fret=5;grace.addNote(note);voice.beats.unshift(grace);
@@ -196,7 +262,7 @@ it('a refused cut names its reason in the interface language and records nothing
   expect(bridge.applyEdit).not.toHaveBeenCalled();
 });
 it('the refusal texts exist in English, Estonian and German',()=>{
-  for(const key of ['editor.cut_refusal_range','editor.cut_refusal_length','editor.cut_refusal_pieces','editor.cut_refusal_bend','editor.cut_refusal_trill','editor.cut_refusal_dead','editor.cut_refusal_whammy','editor.cut_refusal_override','editor.cut_refusal_free_time','editor.cut_refusal_lyrics'] as const)
+  for(const key of ['editor.cut_refusal_range','editor.cut_refusal_length','editor.cut_refusal_pieces','editor.cut_refusal_bend','editor.cut_refusal_trill','editor.cut_refusal_dead','editor.cut_refusal_whammy','editor.cut_refusal_lyrics'] as const)
     for(const catalog of [en,et,de])expect(typeof (catalog as Record<string,string>)[key]).toBe('string');
 });
 
@@ -213,9 +279,29 @@ it('a range whose edges are on attack boundaries of its anchor lane stays a plai
   expect(vi.mocked(bridge.applyEdit).mock.calls[0][0].type).toBe('eraseSelection');
   const score=controller.getState().score;expect(shapes(score,0,1)).toEqual([[1,0,1]]);expect(shapes(score,0,0).map(shape=>shape[2])).toEqual([0,0,0,0]);
 });
-it('Cut of that range is refused as it always was, naming the other voices, and records nothing',async()=>{
+it('Cut splits a held note outside the anchor voice and Undo restores both voices',async()=>{
   const bridge=makeBridge(guitarAndBass()),controller=await DocumentController.create(bridge);
-  await expect(controller.cutMusic(twoLanes(960,2880),'singleTrack',lane(0))).rejects.toThrow(/other voices and tracks/);expect(bridge.applyEdit).not.toHaveBeenCalled();
+  const original=json(controller.getState().score);
+  const clip=await controller.cutMusic(twoLanes(960,2880),'singleTrack',lane(0));
+  expect(vi.mocked(bridge.applyEdit).mock.calls[0][0]).toMatchObject({type:'cutSelection',splitAllVoices:true});
+  expect(shapes(controller.getState().score,0,1)).toEqual([[4,0,1],[2,0,0],[4,0,1]]);
+  expect(shapes(controller.getState().score,0,0).map(shape=>shape[2])).toEqual([0,0,0,0]);
+  expect(shapes(scoreFromMusicClip(clip),0,1)).toEqual([[2,0,1]]);
+  const project=controller.getState().snapshot.project;
+  expect(json(buildDocument(JSON.parse(JSON.stringify(project))).score)).toBe(json(controller.getState().score));
+  await controller.undo();expect(json(controller.getState().score)).toBe(original);
+});
+it('a cut that splits a second voice removes lyrics only for the notes it cuts away whole',async()=>{
+  const project=guitarAndBass();
+  project.edits.push({type:'setNote',target:voiceTarget(0,0,1),string:3,fret:9},
+    {type:'setTrackLyrics',track:0,visible:true,lines:[{startBar:0,text:'one two three'}]});
+  const controller=await DocumentController.create(makeBridge(project)),selection=twoLanes(960,2880);
+  expect(cutLyricWordsLost(controller.getState().score,selection,true)).toBe(2);
+  await controller.cutMusic(selection,'singleTrack',lane(0));
+  expect(syllables(controller.getState().score)).toEqual(['three']);
+  expect(lyricText(controller.getState().score)).toBe('three');
+  await controller.undo();
+  expect(syllables(controller.getState().score)).toEqual(['one','two','three']);
 });
 it('a mid-note edge in the anchor lane records the splitting cut with that lane first; another lane is erased by attack, not split',async()=>{
   const project:Project={...blankProject(),edits:[{type:'addVoice',track:0,staff:0},...oneWholeNote(0),...oneWholeNote(1)]},bridge=makeBridge(project),controller=await DocumentController.create(bridge);
@@ -230,12 +316,12 @@ it('Delete and Erase on a range ending inside a note cut it, and one undo restor
   expect(vi.mocked(bridge.applyEdit).mock.calls[0][0].type).toBe('cutSelection');expect(shapes(controller.getState().score)).toEqual([[2,0,0],[2,0,1]]);
   await controller.undo();expect(json(controller.getState().score)).toBe(original);
 });
-it('edits that take whole notes are refused for a range ending inside a note of its anchor lane, and only there',()=>{
+it('whole-note edits require a range that contains complete notes',()=>{
   const score=sustained(1),mid=range([0,0],[0,1920]),transpose={type:'transposeSelection',selection:mid,semitones:1};
-  expect(acceptsOnlyWholeBeats(score,transpose,lane(0))).toBe(true);
-  expect(acceptsOnlyWholeBeats(score,{type:'setSelectionTies',selection:range([0,0],[0,3840])},lane(0))).toBe(false);
-  expect(acceptsOnlyWholeBeats(score,{type:'eraseSelection',selection:mid},lane(0))).toBe(false);
-  expect(acceptsOnlyWholeBeats(score,{type:'transposeSelection',selection:{kind:'bars',tracks:[0],firstBar:0,lastBar:0}},lane(0))).toBe(false);
+  expect(acceptsOnlyWholeBeats(score,transpose)).toBe(true);
+  expect(acceptsOnlyWholeBeats(score,{type:'setSelectionTies',selection:range([0,0],[0,3840])})).toBe(false);
+  expect(acceptsOnlyWholeBeats(score,{type:'eraseSelection',selection:mid})).toBe(false);
+  expect(acceptsOnlyWholeBeats(score,{type:'transposeSelection',selection:{kind:'bars',tracks:[0],firstBar:0,lastBar:0}})).toBe(false);
 });
 
 // Replay: later edits, hostile logs.

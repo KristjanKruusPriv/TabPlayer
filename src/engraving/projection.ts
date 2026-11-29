@@ -2,7 +2,7 @@ import { EngravingSettings,model,Settings,StaveProfile,SystemsLayoutMode } from 
 import type { EngravingOverrides } from './types';
 import { scoreFromJson } from '../model-clone';
 import { captureNoteLinks,restoreNoteLinks,type NoteLinks } from '../editor/links';
-import { copyGpInterchangeSource } from '../interchange/gp';
+import { copyGpInterchangeSource,gpSystemLayoutForDisplay } from '../interchange/gp';
 import { configureTypography,typographyOf,validateTypography } from './typography';
 import { validateBarWidths } from './bar-widths';
 import { validateSystemGaps } from './system-gaps';
@@ -122,6 +122,9 @@ export function projectEngraving(source:model.Score,ids:readonly string[],value:
   const modes=drumTabModes(source,ids,value);let json=model.JsonConverter.scoreToJson(source),report:DrumTabReport|undefined;
   if(modes.size){const parsed=JSON.parse(json) as Record<string,unknown>;report=convertDrumTabJson(parsed,source,modes);json=JSON.stringify(parsed) as typeof json;keepIdsAbove(report.highestIds);}
   const score=scoreFromJson(json,new Settings()),links=captureNoteLinks(source);restoreNoteLinks(score,report?drumTabLinks(links,report):links);copyGpInterchangeSource(source,score);
+  score.defaultSystemsLayout=gpSystemLayoutForDisplay(source);
+  // Project edits name the measure after which to break. The renderer names the next measure.
+  for(const track of score.tracks)if(track.lineBreaks)track.lineBreaks=new Set([...track.lineBreaks].map(bar=>bar+1));
   const {beats,notes,renderedBeats,renderedNotes,drumTab}=mapProjection(source,score,ids,value,report);
   const style=score.stylesheet,overrides=value.stylesheet;
   for(const [key,field]of Object.entries(styleBooleans)){const override=overrides[key as keyof typeof styleBooleans];if(override!==null)Object.assign(style,{[field]:override});}

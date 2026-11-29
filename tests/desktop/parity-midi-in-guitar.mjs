@@ -36,7 +36,14 @@ try{
   const workspace=page.getByRole('region',{name:'Score workspace'});
   const mapping=panel.getByLabel('MIDI guitar strings');
   // A real click on the select, then the choice: neither may close the Preferences dialog around it.
-  const choose=async value=>{await mapping.click();await mapping.selectOption(value);assert.equal(await menuOpen(),true,'choosing a mapping did not close the Preferences dialog');};
+  const choose=async value=>{
+    await mapping.click();
+    await mapping.selectOption(value);
+    // selectOption changes the DOM value without dismissing WebView2's native dropdown.
+    if(await mapping.evaluate(select=>select.matches(':open')))await page.keyboard.press('Escape');
+    assert.equal(await mapping.inputValue(),value);
+    assert.equal(await menuOpen(),true,'choosing a mapping did not close the Preferences dialog');
+  };
   const stored=()=>page.evaluate(()=>JSON.parse(localStorage.getItem('tabplayer.midiCapture')));
 
   await openPanel();

@@ -48,6 +48,7 @@ fn score_intake_preserves_original_name_bytes_and_hash_without_committing_music(
             filename,
             bytes_base64,
             sha256,
+            ..
         } => {
             assert_eq!(PathBuf::from(filename), fs::canonicalize(&path).unwrap());
             assert_eq!(STANDARD.decode(bytes_base64.as_bytes()).unwrap(), bytes);

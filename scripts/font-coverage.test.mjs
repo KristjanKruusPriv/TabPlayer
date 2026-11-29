@@ -57,6 +57,10 @@ test('music_fonts_cover_alphatab_symbols_or_list_substitutes',()=>{
   }
 });
 
+test('all bundled music fonts carry the half-note metronome glyph used in tempo markings',()=>{
+  for(const font of Object.values(musicFonts))assert.ok(pointsOf(font.file).has(0xeca3),`${font.file} lacks metNoteHalfUp`);
+});
+
 test('coverage_json_is_current',()=>{
   assert.deepEqual(JSON.parse(readFileSync(coveragePath,'utf8')),buildCoverage());
   assert.deepEqual(JSON.parse(readFileSync(substitutesPath,'utf8')),buildSubstitutes({bravuraMetadata}));

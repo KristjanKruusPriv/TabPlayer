@@ -92,12 +92,13 @@ it('initializes legacy settings through the accepted source-bracket policy befor
   expect(input.referenceSync).toBeUndefined();
 });
 
-it('uses the shipped generator piecewise values for isLinear flags without expanding a ramp',()=>{
+it('places reference points at the elapsed score time across a progressive tempo',()=>{
   const score=authored();applyTempoAutomations(score,[{bar:0,ratio:0,bpm:120,linear:false},{bar:0,ratio:1/3,bpm:60,linear:true},{bar:1,ratio:.5,bpm:180,linear:false}]);
   const before=model.JsonConverter.scoreToJson(score),plan=buildPlaybackPlan(score,0);
-  expect(plan.tempos).toEqual([{tick:0,bpm:120},{tick:1280,bpm:60},{tick:5760,bpm:180}]);
+  expect(plan.tempos).toEqual([{tick:0,bpm:120},{tick:1280,bpm:60,rampEndBpm:180},{tick:5760,bpm:180}]);
   const next=syncPointsFromScore(plan,backing(),'replace',16000);
-  expect(next.referenceSync!.entryAudioMs).toBe(1120);expect(Math.abs(next.referenceSync!.exitAudioMs-7120)).toBeLessThanOrEqual(1e-7);expect(next.anchors[0].audioMs).toBeCloseTo(1786.6666666666667,10);
+  expect(next.referenceSync!.entryAudioMs).toBe(1120);expect(next.referenceSync!.exitAudioMs).toBeCloseTo(4786.666666666667,10);
+  expect(next.anchors.map(anchor=>anchor.audioMs)).toEqual([expect.closeTo(1786.6666666666667,10),expect.closeTo(4120,10)]);
   expect(model.JsonConverter.scoreToJson(score)).toBe(before);
 });
 

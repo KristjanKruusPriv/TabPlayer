@@ -3,7 +3,7 @@ import { model, Settings } from '@coderline/alphatab';
 import type { BeatTarget, EditCommand, Project, ProjectInput } from './project';
 import { appliesFilePartialCapo,projectCommands } from './project';
 import { isSettingsEdit } from './edit-types';
-import type { BackingSettings, ChannelMix, DocumentSettings, SingleCommand } from './edit-types';
+import type { BackingSettings, ChannelMix, DocumentSettings, DrumMapRef, SingleCommand } from './edit-types';
 import { describeScore, describeScoreSteps, duplicateIds, firstDifference, firstDifferenceSteps } from './engine-verify';
 import { defaultDocumentSettings, defaultMix, applySettingsEdit, copyTrackSettings, completeSound, completeMaster } from './document-settings';
 import { getLyricsSource, setLyricsSource } from './editor/lyrics-source';
@@ -21,7 +21,7 @@ import { setTempoUnit, tempoUnitOf } from './editor/tempo-unit';
 import { assertDiagramFrets, assertDroneFrets, droneShift, droneTuningOk, fretExists, fretKey, getBanjoDrone } from './editor/banjo-drone';
 import { refingerTrack } from './editor/refinger';
 import { adoptAdmittedBase } from './interchange/archive-gate';
-import { copyGpInterchangeSource, exportGpInterchange, forgetTrackOrderedEntries, loadInterchangeScore } from './interchange/gp';
+import { copyGpInterchangeSource, copyGpTrackSoundSource, exportGpInterchange, forgetTrackOrderedEntries, loadInterchangeScore } from './interchange/gp';
 import { reflowLyrics,removeLyricsMeasure } from './editor/lyrics';
 import { prepareScoreTimers } from './editor/timers';
 import { addTicks,trimStart,voiceTicks,writtenTicks,type Fraction } from './editor/score-errors';
@@ -68,6 +68,9 @@ export function validateProject(value: unknown): Project {
   if (p.engineVersion !== '1.8.4') throw refusal('engine.engine_version_mismatch');
   if (!p.base || !['blank', 'file'].includes(p.base.kind) || !Array.isArray(p.edits) || !Array.isArray(p.baselineEdits)) throw refusal('engine.invalid_project_contents');
   const baseFields=p.base.kind==='blank'?['kind','title','artist','tempo','tuning','measureCount']:['kind','filename','bytesBase64','sha256'];
+  if(p.base.kind==='file'&&p.base.readGpTrillRates===true)baseFields.push('readGpTrillRates');
+  if(p.base.kind==='file'&&p.base.readGpBendHolds===true)baseFields.push('readGpBendHolds');
+  if(p.base.kind==='file'&&p.base.readGpPitchedNotes===true)baseFields.push('readGpPitchedNotes');
   if(Object.keys(p.base).length!==baseFields.length || baseFields.some(field=>!Object.hasOwn(p.base,field)))throw refusal('engine.invalid_project_base_fields');
   if (p.base.kind === 'blank') {
     tuningValid(p.base.tuning);
@@ -158,6 +161,7 @@ function duplicateTrack(score:model.Score,source:model.Track,index:number):{copy
   const lyrics=getLyricsSource(source);if(lyrics)setLyricsSource(copy,lyrics.value,lyrics.managed);
   source.staves.forEach((staff,index)=>{for(const [key,chord] of staff.chords??[]){const target=copy.staves[index]?.chords?.get(key);if(target)copyHarmonyChord(chord,target);}});
   copyTrackScaleDiagrams(source,copy);
+  copyGpTrackSoundSource(source,copy);
   if(!copy.isPercussion){
     const used=new Set(score.tracks.flatMap(track=>[track.playbackInfo.primaryChannel,track.playbackInfo.secondaryChannel]));
     const free=Array.from({length:16},(_,index)=>index).filter(index=>index!==9&&!used.has(index));
@@ -220,7 +224,7 @@ function initialScore(project: Project, canRedo: boolean): {score:model.Score;no
     if (isPowerTabBytes(bytes)) {const imported=importPowerTab(bytes,settings);return {score:imported.score,notice:imported.notice};}
     if (isTablEditBytes(bytes)) {const imported=importTablEdit(bytes,settings);return {score:imported.score,notice:imported.notice};}
     adoptAdmittedBase(project.base.sha256, bytes);
-    return {score:loadInterchangeScore(bytes, settings, appliesFilePartialCapo(project, canRedo)),notice:null};
+    return {score:loadInterchangeScore(bytes,settings,appliesFilePartialCapo(project,canRedo),project.base.readGpTrillRates===true,project.base.readGpBendHolds===true,project.base.readGpPitchedNotes===true),notice:null};
   }
   const score = new Score(); score.title = project.base.title; score.artist = project.base.artist;
   for (let i = 0; i < project.base.measureCount; i++) score.addMasterBar(new MasterBar());
@@ -408,6 +412,13 @@ function applyInitialTrackSettings(settings: DocumentSettings, edit: SingleComma
   }
 }
 
+function applyRemappedDrumMap(settings:DocumentSettings,id:string,drumMap:DrumMapRef|null) {
+  const mix=settings.mixes[id]??defaultMix();
+  if(drumMap===null)delete mix.drumMap;
+  else mix.drumMap=structuredClone(drumMap);
+  settings.mixes[id]=mix;
+}
+
 export interface BuiltDocument {
   score:model.Score; settings:DocumentSettings; embeddedBacking:Uint8Array|null; importNotice?:string|null;
   embeddedBackingSettings?:Omit<BackingSettings,'assetId'>; sourceMixes?:Record<string,ChannelMix>;
@@ -437,7 +448,7 @@ export interface Checkpoint {
   /** What the first `index` edits and the base were, and whether the file's partial capo applied when the base was loaded: the checkpoint only fits a project that still has them. */
   prefix:string;base:string;partialCapo:boolean;
 }
-const baseKey=(project:ProjectInput):string=>project.base.kind==='file'?`file:${project.base.sha256}`:JSON.stringify(project.base);
+const baseKey=(project:ProjectInput):string=>project.base.kind==='file'?`file:${project.base.sha256}:${project.base.readGpTrillRates===true}${project.base.readGpBendHolds===true?':bend-holds':''}${project.base.readGpPitchedNotes===true?':pitched-notes':''}`:JSON.stringify(project.base);
 /** A checkpoint of `built`, which must be the real rebuild of `project`'s edits (or equal to it) and must not be a document that is edited from now on: it is kept as it is. */
 export function makeCheckpoint(project:ProjectInput,built:BuiltDocument,canRedo:boolean):Checkpoint {
   const normalized=validateProject(project),edits=projectCommands(normalized);
@@ -517,6 +528,7 @@ export function* buildDocumentSteps(value: ProjectInput, canRedo = false, from?:
       const measureMap=edit.type==='insertMeasures'||edit.type==='removeMeasures'?planMeasureMap(score.masterBars.length,edit):null;
       if(measureMap)mapLyricsMeasures(score,measureMap);
       apply(score, edit,index);
+      if(edit.type==='remapPercussion'&&edit.drumMap!==undefined)applyRemappedDrumMap(documentSettings,identities[edit.track],edit.drumMap);
       if(measureMap){mapBackingMeasures(documentSettings.backing,measureMap);mapBackingMeasures(embeddedBackingSettings,measureMap);documentSettings.engraving=mapEngravingBars(documentSettings.engraving,measureMap.oldToNew);}
       if (edit.type==='addTrack'||edit.type==='addPitchedTrack'||edit.type==='addPercussionTrack') {
         const id=`added/${index}/${JSON.stringify(edit)}`;
@@ -544,15 +556,22 @@ export function* buildDocumentSteps(value: ProjectInput, canRedo = false, from?:
 
 export function replayDocumentSettings(value:ProjectInput,current:BuiltDocument):BuiltDocument {
   const project=validateProject(value);const next=defaultDocumentSettings();
-  // A duplicated track's copied settings come from the full build, which tracks identities through track edits.
-  if(projectCommands(project).some(edit=>edit.type==='pasteMusic'||edit.type==='importTracks'||edit.type==='duplicateTrack'||edit.type==='setBacking'&&edit.backing?.referenceSync))return {...buildDocument(project),score:current.score,embeddedBacking:current.embeddedBacking};
+  // Track duplication copies settings from the track that was at that index when it was duplicated.
+  if(projectCommands(project).some(edit=>edit.type==='pasteMusic'||edit.type==='importTracks'||edit.type==='duplicateTrack'||edit.type==='remapPercussion'&&edit.drumMap!==undefined&&!current.sourceMixes||edit.type==='setBacking'&&edit.backing?.referenceSync))return {...buildDocument(project),score:current.score,embeddedBacking:current.embeddedBacking};
   const sourceBarCount=current.sourceBarCount??(project.base.kind==='blank'?project.base.measureCount:initialScore(project,false).score.masterBars.length);
   let barCount=sourceBarCount;
+  const identities=Object.keys(current.sourceMixes??{});
   next.mixes=structuredClone(current.sourceMixes ?? Object.fromEntries(current.score.tracks.map(track=>[trackIdentity(track),{...defaultMix(),mute:track.playbackInfo.isMute,solo:track.playbackInfo.isSolo}])));
   // Applied history already passed candidate validation. Its earlier backing anchors
   // refer to the measure layout at that point, before later deletions.
   projectCommands(project).forEach((edit,index)=>{ switch(edit.type) {
-    case 'addTrack': case 'addPitchedTrack': case 'addPercussionTrack': applyInitialTrackSettings(next,edit,`added/${index}/${JSON.stringify(edit)}`);break;
+    case 'addTrack': case 'addPitchedTrack': case 'addPercussionTrack': {
+      const id=`added/${index}/${JSON.stringify(edit)}`;
+      identities.push(id);applyInitialTrackSettings(next,edit,id);break;
+    }
+    case 'removeTrack': identities.splice(edit.track,1);break;
+    case 'moveTrack': identities.splice(edit.to,0,...identities.splice(edit.track,1));break;
+    case 'remapPercussion': if(edit.drumMap!==undefined)applyRemappedDrumMap(next,identities[edit.track],edit.drumMap);break;
     case 'setTrackMix': next.mixes[edit.trackId]=structuredClone(edit.mix);break;
     case 'setTrackSound': next.sounds[edit.trackId]=completeSound(structuredClone(edit.sound));break;
     case 'setBacking': next.backing=structuredClone(edit.backing);break;

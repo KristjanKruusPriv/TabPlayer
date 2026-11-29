@@ -24,8 +24,7 @@ import {scoreUsesTempoUnits,tempoUnitOf} from './editor/tempo-unit';
 import {projectGpDocument} from './interchange/backing-projection';
 import {barMapOfEdit,barMapOfUndo} from './editor/edit-bar-map';
 import type {BarIndexMap} from './editor/measures-types';
-import {rangeCutsSoundingBeat} from './editor/clipboard-subdivide';
-import {anchorLane,cutRefusal,eraseCommandFor} from './editor/range-cut';
+import {cutCommandFor} from './editor/range-cut';
 
 /** Called before a score change the player must rebuild for; `bars` says where the bars went when the change moved some and that is known. */
 export type BeforeChange=(bars?:BarIndexMap)=>void;
@@ -311,7 +310,12 @@ export class DocumentController {
       const mark=this.needsPartialCapoMark();
       const current=mark?{...this.state.snapshot.project,partialCapo:true as const}:this.state.snapshot.project;
       const project=asset?{...current,assets:{...current.assets,[asset.assetId]:asset.info}}:current;
-      if(command.type==='pasteMusic'){const problem=pasteGestureProblem(this.state.score,command);if(problem)throw new Error(problem);}
+      if(command.type==='pasteMusic'){
+        const problem=pasteGestureProblem(this.state.score,command);if(problem)throw new Error(problem);
+        // Keep earlier paste edits at their recorded measure positions and fingerings.
+        if(command.clip.kind==='phrase'&&!Object.hasOwn(command,'preserveDeadSlap'))command={...command,preserveDeadSlap:true};
+        if(!Object.hasOwn(command,'fitTrills'))command={...command,fitTrills:true};
+      }
       // A note, rest, duration or beat is checked on copies of the voices it touches and applied to the built document once native has recorded it; anything else (and anything unusual) rebuilds the document from the file and the history first.
       if(!mark&&!asset&&canEditInPlace(this.state,command)){checkEditInPlace(this.state,command,projectCommands(project).length);inPlace=true;}
       else {candidate=previewEdit(project,command,mark?{...this.state,snapshot:{...this.state.snapshot,project:current}}:this.state);forgetPreview();editStats.full++;}
@@ -383,21 +387,20 @@ export class DocumentController {
       return this.editNow(requested);
     });
   }
-  copyMusic(selection:MusicSelection,mode:ClipboardMode):Promise<MusicClip> {
+  copyMusic(selection:MusicSelection,mode:ClipboardMode,preserveVoiceGaps=false):Promise<MusicClip> {
     const requested=structuredClone(selection);
-    return this.run(async()=>{await this.settled();return makeMusicClip(this.state.score,requested,mode);});
+    return this.run(async()=>{await this.settled();return makeMusicClip(this.state.score,requested,mode,{preserveVoiceGaps});});
   }
-  /** `anchor` is the lane the range was shaped on (the cursor's); a range edge inside a note there is cut, inside a note of another lane it is refused, as it always was. */
+  /** Cut the same time in every selected voice and record one undoable edit. */
   cutMusic(selection:MusicSelection,mode:ClipboardMode,anchor?:VoiceAddress):Promise<MusicClip> {
     const requested=structuredClone(selection);
     return this.run(async()=>{
       await this.settled();
       const scope=musicClipSelection(this.state.score,requested,mode);
-      if(mode==='singleTrack'&&scope.kind==='range'){const lane=anchorLane(scope.range,anchor);if(rangeCutsSoundingBeat(this.state.score,scope.range,scope.range.lanes.filter(other=>other!==lane)))throw cutRefusal('editor.cut_refusal_other_lane');}
       const clip=makeMusicClip(this.state.score,scope,mode,{cut:true});
       const bars=scope as Extract<MusicSelection,{kind:'bars'}>;
-      // Only a range edge inside a held note needs the splitting cut; every other cut keeps the edit older builds read.
-      await this.editNow(mode==='multiTrack'?{type:'removeMeasures',firstBar:bars.firstBar,lastBar:bars.lastBar}:eraseCommandFor(this.state.score,scope,anchor));
+      // All-track cuts remove the copied measures. Single-track cuts leave the measure structure in place.
+      await this.editNow(mode==='multiTrack'?{type:'removeMeasures',firstBar:bars.firstBar,lastBar:bars.lastBar}:cutCommandFor(this.state.score,scope,anchor));
       return clip;
     });
   }
@@ -499,11 +502,13 @@ export class DocumentController {
     // What the file cannot keep is worked out first, so the user is asked once, with it, and not after confirming.
     await this.settled();
     const refusal=gpExportRefusal(this.state.score);if(refusal)throw new Error(refusal);
-    const losses=gpLosses(this.state.score);
-    if(!await (losses.length?this.bridge.confirmExport(gpWarning(losses)):this.bridge.confirmExport()))return;
     const current=this.state,settings=effectiveAudioSettings(current.snapshot.project,current),backing=settings.backing;
+    const selection={tracks:current.score.tracks.map((_,index)=>index),range:null};
+    const preview=projectGpDocument({score:current.score,settings,bytes:null,selection,backing:false});
+    const losses=gpLosses(preview);
+    if(!await (losses.length?this.bridge.confirmExport(gpWarning(losses)):this.bridge.confirmExport()))return;
     const bytes=backing&&backing.assetId!=='embedded'?await this.bridge.readBackingAsset(backing.assetId,current.revision):current.embeddedBacking;
-    const score=projectGpDocument({score:current.score,settings,bytes,selection:{tracks:current.score.tracks.map((_,index)=>index),range:null},backing:true});
+    const score=backing?projectGpDocument({score:current.score,settings,bytes,selection,backing:true}):preview;
     await this.bridge.exportGp(exportGp(score),current.revision);
   }); }
   requestClose() { return this.run(()=>this.canLeave(),true,true); }

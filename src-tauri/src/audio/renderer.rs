@@ -2474,7 +2474,7 @@ impl Renderer {
             .tempos
             .partition_point(|tempo| tempo.tick <= tick)
             .saturating_sub(1);
-        self.plan.tempos[index].bpm
+        self.plan.tempos[index].bpm_at(self.plan.tempos.get(index + 1), tick)
     }
     pub fn meter_at(&self, tick: f64) -> (u32, u32) {
         let index = self

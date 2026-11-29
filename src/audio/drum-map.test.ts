@@ -164,8 +164,8 @@ it('carries the revision of each preset, an integer, so a later change to the da
     ['ggd-okw-brutal-gm', 1],
     ['ggd-okw-brutal', 1],
     ['ggd-okw-metal', 1],
-    ['ggd-okw-nu-metal', 1],
-    ['ggd-p5-matt-halpern', 1],
+    ['ggd-okw-nu-metal', 2],
+    ['ggd-p5-matt-halpern', 2],
     ['soundblind-powerkit', 1],
     ['soundblind-counterkit', 1],
   ]);
@@ -190,7 +190,10 @@ const LIBRARY_IDS = [
   'soundblind-powerkit',
   'soundblind-counterkit',
 ];
-const VERIFIED_IDS = new Set(['ezdrummer-3', 'ggd-okw-brutal-gm', 'soundblind-powerkit', 'soundblind-counterkit']);
+const VERIFIED_IDS = new Set([
+  'ezdrummer-3', 'ggd-okw-brutal-gm', 'ggd-okw-brutal', 'ggd-okw-metal', 'ggd-okw-nu-metal',
+  'ggd-p5-matt-halpern', 'soundblind-powerkit', 'soundblind-counterkit',
+]);
 const libraries = () => drumMapPresets().filter(preset => preset.id !== 'gm');
 const gmKey = new Map(maps.sounds as [number, number][]);
 
@@ -210,10 +213,7 @@ it('ships these library layouts, with expected verification states and revisions
     'SoundBlind Drums Powerkit',
     'SoundBlind Drums Counterkit',
   ]);
-  for (const preset of libraries()) {
-    expect(preset.revision, preset.id).toBe(preset.id === 'ezdrummer-3' ? 2 : 1);
-    expect(preset.state, preset.id).toBe(VERIFIED_IDS.has(preset.id) ? 'verified' : 'unverified');
-  }
+  for (const preset of libraries()) expect(preset.state, preset.id).toBe(VERIFIED_IDS.has(preset.id) ? 'verified' : 'unverified');
 });
 
 it('holds, for every library layout, all 94 sounds once, keys in range, and a stated source', () => {
@@ -432,14 +432,17 @@ it('inverts General MIDI and library layouts for incoming MIDI keys, including c
 
   const nuMetal = resolveInputDrumMap({ preset: 'ggd-okw-nu-metal' });
   expect(nuMetal[24]).toBe(36);
-  expect(nuMetal[27]).toBe(40);
+  expect(nuMetal[31]).toBe(40);
+  for (const unused of [27, 56, 57]) expect(nuMetal[unused]).toBeNull();
   expect(nuMetal[63]).toBe(93);
   expect(nuMetal[64]).toBe(94);
 
   const halpern = resolveInputDrumMap({ preset: 'ggd-p5-matt-halpern' });
   expect(halpern[24]).toBe(36);
   expect(halpern[26]).toBe(38);
-  expect(halpern[59]).toBe(93);
+  expect(halpern[58]).toBe(57);
+  expect(halpern[59]).toBe(57);
+  expect(halpern[62]).toBe(51);
 
   const brutalDef = resolveInputDrumMap({ preset: 'ggd-okw-brutal' });
   expect(brutalDef[24]).toBe(36);

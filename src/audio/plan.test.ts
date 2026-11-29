@@ -383,6 +383,20 @@ it('independent_string_bend_curves', () => {
   expect(plan.notes.map(n => Math.max(...n.pitch.map(p => p.semitones))).sort()).toEqual([2, 4]);
 });
 
+it('matches Guitar Pro click timing for rising and falling progressive tempos', () => {
+  const score = authored(6);
+  for (const [bar, bpm, progressive] of [[0, 80, true], [2, 160, false], [3, 160, true], [5, 80, false]] as const) {
+    score.masterBars[bar].tempoAutomations = [model.Automation.buildTempoAutomation(progressive, 0, bpm, 2)];
+  }
+  score.finish(settings);
+  const plan = buildPlaybackPlan(score, 1);
+  expect(plan.durationMs).toBeCloseTo(12500, 7);
+  expect(plan.occurrences.map(bar => bar.startMs)).toEqual([
+    0, expect.closeTo(480000 / (80 + Math.sqrt(16000)), 7), expect.closeTo(4000, 7), expect.closeTo(5500, 7),
+    expect.closeTo(5500 + 480000 / (160 + Math.sqrt(16000)), 7), expect.closeTo(9500, 7),
+  ]);
+});
+
 it('repeats_endings_tempo_grace_brush_tremolo', () => {
   const score = authored(3); score.masterBars[0].isRepeatStart = true; score.masterBars[1].repeatCount = 2;
   score.masterBars[1].alternateEndings = 1; score.masterBars[2].alternateEndings = 2;
@@ -397,6 +411,21 @@ it('repeats_endings_tempo_grace_brush_tremolo', () => {
   expect(plan.tempos.some(t => t.bpm === 90)).toBe(true);
   expect(plan.notes.some(n => n.startTick === 0)).toBe(true);
   expect(plan.notes.filter(n => n.source.target.bar === 0 && n.source.target.beat === 1 && n.occurrence === 0).map(n => n.startTick).sort((x,y) => x-y)).toEqual([120, 240]);
+});
+
+it('continues the same progressive tempo through a repeat before its destination mark', () => {
+  const score = authored(4);
+  score.masterBars[0].tempoAutomations = [model.Automation.buildTempoAutomation(true, 0, 80, 2)];
+  score.masterBars[2].tempoAutomations = [model.Automation.buildTempoAutomation(false, 0, 160, 2)];
+  score.masterBars[0].isRepeatStart = true;
+  score.masterBars[1].repeatCount = 2;
+  score.rebuildRepeatGroups();
+  score.finish(settings);
+  const plan = buildPlaybackPlan(score, 1);
+  expect(plan.occurrences.map(bar => bar.bar)).toEqual([0, 1, 0, 1, 2, 3]);
+  expect(plan.tempos).toEqual([{tick:0,bpm:80,rampEndBpm:160},{tick:15360,bpm:160}]);
+  expect(plan.occurrences[2].startMs).toBeCloseTo(960000 / (80 + Math.sqrt(16000)), 7);
+  expect(plan.durationMs).toBeCloseTo(11000, 7);
 });
 
 it('tie_and_legato_voice_chain', () => {
@@ -601,13 +630,15 @@ it('initial_whammy_control_is_applied_at_clock_zero', () => {
   const score=authored(1);const a=note(score,0,0);a.beat.addWhammyBarPoint(new model.BendPoint(0,4));a.beat.addWhammyBarPoint(new model.BendPoint(60,4));score.finish(settings);
   const file=new midi.MidiFile();new midi.MidiFileGenerator(score,settings,new midi.AlphaSynthMidiFileHandler(file)).generate();
   expect(file.tracks.flatMap(t=>t.events).some(e=>e.tick<0)).toBe(true);
-  const plan=agree(score);expect(plan.midi.every(e=>e.tick>=0)).toBe(true);expect(plan.notes[0].pitch[0]).toEqual({tick:0,semitones:4});
+  const plan=agree(score);expect(plan.midi.every(e=>e.tick>=0)).toBe(true);expect(plan.notes[0].pitch[0]).toEqual({tick:0,semitones:2});
 });
 
-it.each([1,2])('imported_dead_slap_keeps_every_implied_string_attack_with_%i_authored_notes', count => {
-  const score=authored();const a=note(score,0,0);if(count>1)note(score,0,0,2);a.beat.deadSlapped=true;score.finish(settings);const plan=agree(score);
+it.each([0,1,2])('imported_dead_slap_keeps_every_implied_string_attack_with_%i_authored_notes', count => {
+  const score=authored(),beat=score.tracks[0].staves[0].bars[0].voices[0].beats[0];
+  if(count>0)note(score,0,0);if(count>1)note(score,0,0,2);beat.deadSlapped=true;score.finish(settings);const plan=agree(score);
   expect(plan.notes).toHaveLength(6);expect(new Set(plan.notes.map(n=>n.source.string))).toEqual(new Set([1,2,3,4,5,6]));
   expect(plan.notes.every(n=>n.articulation==='dead'&&n.source.target.beat===0)).toBe(true);
+  expect(beat.notes).toHaveLength(count);
 });
 
 it('worker_protocol_tags_requests_and_ignores_upstream_ready_messages', async () => {

@@ -58,6 +58,15 @@ it('nominal_time_is_mapped_directly_and_endpoint_segments_extrapolate',()=>{
   expect([-500,1000,2000,3000,4000,6000].map(ms=>scoreTimeToAudioMs(timelines.straight,piecewise,ms))).toEqual([-100,2900,4900,5400,5900,6900].map(ms=>expect.closeTo(ms,6)));
 });
 
+it('maps the backing grid and source time across a progressive tempo',()=>{
+  const timeline:BackingTimeline={generation:1,durationTick:3840,tempos:[{tick:0,bpm:80,rampEndBpm:160},{tick:3840,bpm:160}],
+    occurrences:[{bar:0,occurrence:0,meterNumerator:4,meterDenominator:4,startTick:0,endTick:3840,startMs:0,endMs:2000}]};
+  const secondBeatMs=120000/(80+Math.sqrt(11200));
+  expect(projectBackingGrid(timeline,empty,0,700).map(line=>line.audioMs)).toEqual([0,expect.closeTo(secondBeatMs,8)]);
+  const reference={...empty,referenceSync:{entryAudioMs:0,exitAudioMs:4000}};
+  expect(scoreTimeToAudioMs(timeline,reference,secondBeatMs)).toBeCloseTo(1000,7);
+});
+
 it('grid_uses_real_meter_pickup_and_visible_source_window',()=>{
   const sixEight=structuredClone(timelines.sixEight);
   delete sixEight.occurrences[0].clickTicks;

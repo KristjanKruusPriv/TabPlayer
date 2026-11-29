@@ -3,11 +3,13 @@ import { validateStringCount,validateTuningName } from './editor/structure';
 import {validateStrokePattern} from './editor/range-edits';
 import {validatePageLayout} from './engraving/page';
 import {validateHarmonyChord} from './harmony/chord-source';
+import {isGpClipboardTheory} from './interchange/harmony';
 import {validateScaleDiagram} from './harmony/scale-diagram';
 import {masterProblem,soundProblem,validateBackingSettings} from './document-settings';
 import type {TrackSound} from './edit-types';
 import {validateRatioTempoPoints} from './editor/tempo-types';
 import {validateRemapPercussionMap} from './editor/drum-remap';
+import {validateDrumMap} from './audio/drum-map';
 import {parseTrackColor} from './track-color';
 import {validatePartialCapo} from './editor/partial-capo';
 import {validateBanjoDrone} from './editor/banjo-drone';
@@ -95,15 +97,50 @@ function nonempty(value:unknown):unknown[] {
 }
 function unique(keys:unknown[]) {if(new Set(keys).size!==keys.length)throw new Error('Duplicate selection.');}
 export function validateMusicClipEnvelope(value:unknown):void {
-  const v2=object(value).version===2,held=Object.hasOwn(object(value),'held'),clip=exact(value,['format','version','engineVersion','mode','kind','scoreJson','links',...v2?['harmony']:[],...held?['held']:[]]);
+  const fields=object(value),v2=fields.version===2,held=Object.hasOwn(fields,'held'),exits=Object.hasOwn(fields,'exits'),gpSounds=Object.hasOwn(fields,'gpSounds');
+  const scaleDiagrams=Object.hasOwn(fields,'scaleDiagrams');
+  const clip=exact(value,['format','version','engineVersion','mode','kind','scoreJson','links',...v2?['harmony']:[],...held?['held']:[],...exits?['exits']:[],...gpSounds?['gpSounds']:[],...scaleDiagrams?['scaleDiagrams']:[]]);
   if(clip.format!=='TabPlayerClip'||![1,2].includes(clip.version as number)||clip.engineVersion!=='1.8.4'||!['singleTrack','multiTrack'].includes(clip.mode as string)||!['phrase','bars'].includes(clip.kind as string))throw new Error('Unsupported musical clipboard.');
   if(v2){
     if(!Array.isArray(clip.harmony))throw new Error('Invalid clipboard harmony records.');
-    unique(Array.from(clip.harmony,value=>{const record=exact(value,['track','staff','chordId','chord']);integer(record.track);integer(record.staff);if(typeof record.chordId!=='string'||!record.chordId.length)throw new Error('Invalid clipboard chord identity.');validateHarmonyChord(record.chord);return JSON.stringify([record.track,record.staff,record.chordId]);}));
+    unique(Array.from(clip.harmony,value=>{
+      const hasGpTheory=Object.hasOwn(object(value),'gpTheory');
+      const record=exact(value,['track','staff','chordId','chord',...hasGpTheory?['gpTheory']:[]]);
+      integer(record.track);integer(record.staff);if(typeof record.chordId!=='string'||!record.chordId.length)throw new Error('Invalid clipboard chord identity.');
+      validateHarmonyChord(record.chord);
+      if(hasGpTheory&&(record.chord.nameMode!=='manual'||!isGpClipboardTheory(record.gpTheory)))throw new Error('Invalid Guitar Pro clipboard chord theory.');
+      return JSON.stringify([record.track,record.staff,record.chordId]);
+    }));
+  }
+  if(gpSounds){
+    if(clip.kind!=='bars'||clip.mode!=='multiTrack'||!Array.isArray(clip.gpSounds)||!clip.gpSounds.length)throw new Error('Invalid Guitar Pro clipboard sounds.');
+    let bytes=0;
+    const encoder=new TextEncoder();
+    unique(Array.from(clip.gpSounds,value=>{
+      const record=exact(value,['track','xml']);integer(record.track);
+      if(typeof record.xml!=='string'||!record.xml.length||(bytes+=encoder.encode(record.xml).length)>4_000_000)throw new Error('Invalid Guitar Pro clipboard sound size.');
+      return record.track;
+    }));
+  }
+  if(scaleDiagrams){
+    if(!Array.isArray(clip.scaleDiagrams)||!clip.scaleDiagrams.length||clip.scaleDiagrams.length>100_000)throw new Error('Invalid clipboard scale diagrams.');
+    unique(Array.from(clip.scaleDiagrams,value=>{
+      const record=exact(value,['target','diagram']),point=target(record.target);
+      validateScaleDiagram(record.diagram);
+      return [point.track,point.staff,point.bar,point.voice,point.beat].join('/');
+    }));
   }
   if(held){
     const marker=exact(clip.held,['continues','continued']),lists=[marker.continues,marker.continued].map(list=>{if(!Array.isArray(list)||list.length>100000)throw new Error('Invalid clipboard held-note marker.');list.forEach(id=>integer(id));return list as number[];});
     if(!lists[0].length&&!lists[1].length||lists.some(list=>new Set(list).size!==list.length))throw new Error('Invalid clipboard held-note marker.');
+  }
+  if(exits){
+    if(clip.kind!=='phrase'||!Array.isArray(clip.exits)||!clip.exits.length||clip.exits.length>100000)throw new Error('Invalid clipboard phrase exits.');
+    unique(clip.exits.map(value=>{
+      const exit=exact(value,['from','kind','slideOutType']);integer(exit.from);
+      if(exit.kind==='slide'?![1,2].includes(exit.slideOutType as number):exit.kind!=='hammerPull'||exit.slideOutType!==null)throw new Error('Invalid clipboard phrase exit.');
+      return [exit.from,exit.kind].join('/');
+    }));
   }
   if(typeof clip.scoreJson!=='string'||new TextEncoder().encode(clip.scoreJson).byteLength>128000000)throw new Error('Invalid clipboard model size.');
   const json:unknown=JSON.parse(clip.scoreJson,(_key,value:unknown)=>{if(typeof value==='number'&&!Number.isFinite(value))throw new Error('Invalid clipboard number.');return value;});object(json);
@@ -195,16 +232,22 @@ export function validateParityCommand(value:unknown):void {
   if(typeof type!=='string'||!Object.hasOwn(shapes,type))throw new Error('Unknown edit command in project.');
   const named=tuningNamed.has(type)&&Object.hasOwn(candidate,'tuningName');
   const hasKeep=type==='setTuning'&&Object.hasOwn(candidate,'keepPitch');
+  const hasDrumMap=type==='remapPercussion'&&Object.hasOwn(candidate,'drumMap');
   // An optional field: absent is the original edit, so an old log keeps its exact shape.
   const preserving=type==='setScoreInfo'&&Object.hasOwn(candidate,'preserveOpeningMark');
   const hasCrossVoice=type==='setStringCount'&&Object.hasOwn(candidate,'crossVoice');
   const hasShorten=type==='fitVoice'&&Object.hasOwn(candidate,'shorten');
   const hasTargetTrack=type==='importTracks'&&Object.hasOwn(candidate,'targetTrack');
+  const cutFlags=type==='cutSelection'?['splitAllVoices','preserveTremolo','preserveStaccato','preserveDeadSlap','preserveRasgueado','preserveBrush'].filter(key=>Object.hasOwn(candidate,key)):[];
+  const pasteFlags=type==='pasteMusic'?['preserveDeadSlap','fitTrills','restoreTempoRamp','preserveTempoPrefix','nativeTempoRamp'].filter(key=>Object.hasOwn(candidate,key)):[];
+  const exactRange=['transposeSelection','moveSelectionStrings','refingerSelection','setSelectionSustain','setSelectionTies','tieSelectionToEarlierPitch'].includes(type)&&Object.hasOwn(candidate,'exactRange');
   const addTrackOptionals=type==='addTrack'?['shortName','color','showTab','showNotation','showSlash','lowerTuning','lowerTuningName','sound'].filter(key=>Object.hasOwn(candidate,key)):[];
   const addPitchedOptionals=type==='addPitchedTrack'?['shortName','color','showNotation','showSlash','clef','lowerClef','sound'].filter(key=>Object.hasOwn(candidate,key)):[];
   const addPercussionOptionals=type==='addPercussionTrack'?['shortName','color','showTab','showNotation','showSlash','sound'].filter(key=>Object.hasOwn(candidate,key)):[];
-  const edit=exact(value,['type',...shapes[type],...(named?['tuningName']:[]),...(preserving?['preserveOpeningMark']:[]),...(hasKeep?['keepPitch']:[]),...(hasCrossVoice?['crossVoice']:[]),...(hasShorten?['shorten']:[]),...(hasTargetTrack?['targetTrack']:[]),...addTrackOptionals,...addPitchedOptionals,...addPercussionOptionals]);
+  const edit=exact(value,['type',...shapes[type],...(named?['tuningName']:[]),...(preserving?['preserveOpeningMark']:[]),...(hasKeep?['keepPitch']:[]),...(hasCrossVoice?['crossVoice']:[]),...(hasShorten?['shorten']:[]),...(hasTargetTrack?['targetTrack']:[]),...addTrackOptionals,...addPitchedOptionals,...addPercussionOptionals,...cutFlags,...pasteFlags,...(exactRange?['exactRange']:[]),...(hasDrumMap?['drumMap']:[])]);
   if(hasShorten&&edit.shorten!==true)throw new Error('Invalid edit fields.');
+  if(cutFlags.some(key=>edit[key]!==true))throw new Error('Invalid edit fields.');
+  if(exactRange&&(edit.exactRange!==true||object(edit.selection).kind!=='range'))throw new Error('Exact note edits need a range of time.');
   if(preserving&&typeof edit.preserveOpeningMark!=='boolean')throw new Error('Invalid edit fields.');
   if(hasCrossVoice)flag(edit.crossVoice);
   if(named)validateTuningName(edit.tuningName===undefined?null:edit.tuningName);
@@ -240,7 +283,10 @@ export function validateParityCommand(value:unknown):void {
   }
   if(type==='setBacking'&&edit.backing!==null)validateBackingSettings(edit.backing);
   if(type==='replaceTempoAutomations')validateRatioTempoPoints(edit.points);
-  if(type==='remapPercussion')validateRemapPercussionMap(edit.map);
+  if(type==='remapPercussion'){
+    validateRemapPercussionMap(edit.map);
+    if(hasDrumMap&&edit.drumMap!==null)validateDrumMap(edit.drumMap);
+  }
   if('target'in edit)target(edit.target);
   for(const key of ['noteIndex','bar','track','staff'])if(key in edit)integer(edit[key]);
   for(const key of ['pitch','program'])if(key in edit)integer(edit[key],127);
@@ -258,12 +304,20 @@ export function validateParityCommand(value:unknown):void {
     const strings=nonempty(edit.strings);for(const string of strings){integer(string);if(string===0)throw new Error('Invalid string.');}unique(strings);
   }
   if(type==='setSelectionStrokes')validateStrokePattern(edit.technique,edit.pattern);
-  if(type==='cutSelection'&&(object(edit.selection).kind!=='range'))throw new Error('A cut inside a note needs a range of time.');
+  if(type==='cutSelection'){
+    const kind=object(edit.selection).kind;
+    if(kind!=='range'&&(kind!=='bars'||cutFlags.length!==1||edit.preserveDeadSlap!==true))throw new Error('A cut inside a note needs a range of time.');
+  }
   if(type==='setSelectionTies')flag(edit.tied);
   if(type==='setStringCount')validateStringCount(edit.tuning,edit.keep);
   if(type==='insertMeasures'){integer(edit.beforeBar);integer(edit.count,1000);if(edit.count===0)throw new Error('Insert at least one measure.');}
   if(type==='removeMeasures'){integer(edit.firstBar);integer(edit.lastBar);if(Number(edit.firstBar)>Number(edit.lastBar))throw new Error('Invalid measure range.');}
-  if(type==='pasteMusic'){validateMusicClipEnvelope(edit.clip);pasteOptions(edit.options);}
+  if(type==='pasteMusic'){
+    validateMusicClipEnvelope(edit.clip);pasteOptions(edit.options);
+    if(pasteFlags.some(key=>edit[key]!==true)||(edit.preserveDeadSlap===true&&object(edit.clip).kind!=='phrase'))throw new Error('Invalid edit fields.');
+    if(edit.preserveTempoPrefix===true&&(edit.restoreTempoRamp!==true||object(edit.clip).kind!=='bars'||object(edit.clip).mode!=='multiTrack'||object(object(edit.options).filters).masterAutomations!==true))throw new Error('Preserving the tempo prefix requires a tempo-restoring multitrack bar paste.');
+    if(edit.nativeTempoRamp===true&&edit.preserveTempoPrefix!==true)throw new Error('Native tempo ramps require preserving the tempo prefix.');
+  }
   if(type==='importTracks'){validateMusicClipEnvelope(edit.clip);if(hasTargetTrack)integer(edit.targetTrack);}
   if(type==='setEngraving')validateEngraving(edit.engraving);
   if(type==='setPageLayout')validatePageLayout(edit.layout);

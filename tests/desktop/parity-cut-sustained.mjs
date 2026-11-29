@@ -1,9 +1,8 @@
 // Cut of a range that ends inside a held note (THE-66, E02/E08).
 // Blank score, bar 1 made [half note, quarter, quarter]; the range is made with the keyboard, its end moved into the half note with Alt+Shift+Comma,
 // then Cut, Undo, Paste, and a restart replay of the saved project.
-// The keys only make ranges whose END is inside a note, so this covers that case. A start edge inside a note, a middle cut, tuplets, ties,
-// grace notes, several voices and the refusals are covered by unit tests only (src/editor/cut-sustained.test.ts).
-import {waitForWorkspaceIdle,closeWelcomeLibrary,clickWorkstationButton,setFret,runCommand} from './workstation-commands.mjs';
+// Also select and cut the tail of the half note using the start-edge shortcut.
+import {waitForWorkspaceIdle,closeWelcomeLibrary,clickWorkstationButton,setFret,runCommand,showScoreDisplay,hideScoreDisplay} from './workstation-commands.mjs';
 import { readActiveDocument } from './document-context.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync,writeFileSync } from 'node:fs';
@@ -28,6 +27,32 @@ try{
   await workspace.focus();await page.keyboard.press('ArrowRight');await page.keyboard.press('Shift+Delete');await idle();await page.keyboard.press('ArrowLeft');
   await runCommand(page,'duration 2');await idle();
   const base=(await snapshot()).project.edits.length;
+  result.tailLayouts=[];
+  for(const layout of ['parchment','verticalPage','horizontalPage','grid']){
+    await showScoreDisplay(page);
+    await page.getByRole('combobox',{name:/^Display mode/}).selectOption(layout);
+    await hideScoreDisplay(page);await idle();
+    if(layout!=='parchment')await page.getByTestId('score-pages').waitFor();
+    await workspace.focus();await page.keyboard.press('Escape');await page.keyboard.press('Home');
+    await page.keyboard.press('Shift+ArrowRight');await page.keyboard.press('Alt+Shift+Comma');
+    const marker=page.getByRole('img',{name:'Selected note 1',exact:true});
+    await marker.waitFor();const whole=await marker.boundingBox();
+    await page.keyboard.press('Alt+Period');
+    await page.getByText(/Range selection · from measure 1, beat 2 to measure 1, beat 3/).waitFor();
+    await marker.waitFor({state:'detached'});
+    const band=page.locator('.score-range-block');await band.waitFor();const tailBand=await band.boundingBox();
+    assert.ok(Math.abs(tailBand.x-(whole.x+whole.width/2))<2,`${layout}: highlight starts halfway into the note`);
+    assert.ok(Math.abs(tailBand.width-whole.width/2)<2,`${layout}: highlight covers the second half`);
+    await page.keyboard.press('Control+c');await idle();assert.equal((await snapshot()).project.edits.length,base);
+    await page.keyboard.press('Control+x');await idle();
+    const tail=(await snapshot()).project.edits.at(-1);assert.equal(tail.type,'cutSelection');
+    assert.deepEqual(tail.selection.range.start,{bar:0,tick:960});assert.deepEqual(tail.selection.range.end,{bar:0,tick:1920});
+    await button('Export GP');assert.deepEqual((await noteOns()).map(note=>note.slice(0,2)),[[0,960]]);
+    await button('Undo');assert.equal((await snapshot()).project.edits.length,base);
+    result.tailLayouts.push(layout);
+  }
+  result.rangeStartInsideNote=true;
+  await workspace.focus();await page.keyboard.press('Escape');await page.keyboard.press('Home');
   // Range over beats 1 and 2 (Shift+Right), then the end back by the entry duration twice: it now ends 960 ticks into the half note, between two beats' worth of its length.
   await workspace.focus();await page.keyboard.press('Shift+ArrowRight');
   await page.keyboard.press('Alt+Shift+Comma');await page.keyboard.press('Alt+Shift+Comma');

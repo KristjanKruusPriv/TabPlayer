@@ -9,6 +9,7 @@ import {buildPlaybackPlan,validatePlaybackPlan} from './plan';
 import {initializeReferenceSync,referenceSyncTiming} from './reference-sync';
 import type {ReferenceLocation,ReferenceSyncTiming} from './reference-sync-types';
 import type {PlanTempo,PlaybackPlan} from './types';
+import {millisecondsAtTick} from './fermata';
 
 const timeTolerance=1e-7,bpmTolerance=1e-9;
 function finite(value:number):number {
@@ -16,14 +17,7 @@ function finite(value:number):number {
   return value;
 }
 function clock(tempos:readonly PlanTempo[]) {
-  return (tick:number)=>{
-    let seconds=0,previous=0,bpm=tempos[0].bpm;
-    for(const tempo of tempos) {
-      if(tempo.tick>tick)break;
-      seconds=finite(seconds+(tempo.tick-previous)*60/(960*bpm));previous=tempo.tick;bpm=tempo.bpm;
-    }
-    return finite((seconds+(tick-previous)*60/(960*bpm))*1000);
-  };
+  return (tick:number)=>finite(millisecondsAtTick(tick,tempos));
 }
 function locationAt(locations:readonly ReferenceLocation[],tick:number):ReferenceLocation {
   const location=locations.find(value=>value.startTick<=tick&&tick<value.endTick);

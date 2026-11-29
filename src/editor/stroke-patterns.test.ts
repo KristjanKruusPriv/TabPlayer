@@ -19,6 +19,18 @@ it('alternates pick strokes over the selected beats in time order, continuing ac
   expect(strokes(score)).toBe('DUDUDUDU--------');
 });
 
+it('starts at the first written attack in a partial range, and leaves its boundary notes intact',()=>{
+  const score=music(),firstBar=beats(score).slice(0,4),before=json(score);
+  firstBar[0].pickStroke=model.PickStroke.Up;firstBar[3].pickStroke=model.PickStroke.Down;
+  const selection:MusicSelection={kind:'range',range:{start:{bar:0,tick:480},end:{bar:0,tick:2400},lanes:[{track:0,staff:0,voice:0}]}};
+  applyRangeEdit(score,command(selection,'pick',['down','up']));
+  expect(strokes(score)).toBe('UDUD------------');
+  applyRangeEdit(score,command(selection,'pick',['none']));
+  expect(strokes(score)).toBe('U--D------------');
+  for(const beat of firstBar)beat.pickStroke=model.PickStroke.None;
+  expect(json(score)).toEqual(before);
+});
+
 it('skips rests without restarting the pattern and repeats longer ordered patterns',()=>{
   const score=music(),rest=beats(score)[1];rest.removeNote(rest.notes[0]);
   applyRangeEdit(score,command(bars(0,0),'pick',['down','down','up']));

@@ -1,6 +1,6 @@
 # VST3 instrument hosting on drum tracks (THE-218) - validation, 2026-11-17
 
-Branch `agy/the-218-instrument-hosting`. A drum track can hold a VST3 instrument (a drum sampler or synthesizer) in the plug-in slot that effects already used (THE-71, `2026-11-08-vst-hosting.md`). The instrument plays the track in place of the built-in kit; the score's notes reach it as MIDI note events. Windows and VST3 only. This note records what was built, how each claim was checked, and what is not done. The only plug-in that has been run is the repository's own synthetic test plug-in; no commercial instrument has been tried.
+Branch `agy/the-218-instrument-hosting`. A drum track can hold a VST3 instrument (a drum sampler or synthesizer) in the plug-in slot that effects already used (THE-71, `2026-11-08-vst-hosting.md`). The instrument plays the track in place of the built-in kit; the score's notes reach it as MIDI note events. Windows and VST3 only. The original checks used the repository's synthetic instrument. The follow-up below records the installed EZdrummer check.
 
 Results below were obtained on Windows on 2026-11-17. The Rust and Vitest results are from commit `39736fe`; the desktop results are from the same commit plus the small interface and driver changes listed under "Desktop run".
 
@@ -85,7 +85,7 @@ The existing effect driver `tests/desktop/parity-vst-plugin.mjs` still opened th
 ## Limits
 
 1. **Windows only.** macOS and Linux have no helper. They run only the cross-platform tests in CI, and that CI run has not happened yet for this branch.
-2. **Only the synthetic test plug-in has been run.** No commercial instrument has been loaded, so what real drum libraries do (their output buses, their presets, their sample streaming, their editor) is untested.
+2. **Commercial coverage.** The initial tests used the synthetic instrument. The installed EZdrummer follow-up covers startup, stereo rendering, the native editor, saved-state reopen, measured panning and live seek and loop on one kit. Additional kits and owner listening still need checking.
 3. **No warm-up, no streaming-sampler support.** A drum library that loads its samples in the background may give silent first hits, or a silent start to an export. Nothing waits for it.
 4. **Load timeout and state size untested at scale.** The 30 second load timeout (`LOAD_TIMEOUT`) and the 8 MiB state limit (`MAX_STATE_BYTES`) have not been exercised against a large library; the test plug-in's state is a few dozen bytes.
 5. **No drum map.** Notes are sent on the percussion channel as written in the plan, with the General MIDI keys; the map is the identity (`audio/instrument.rs`). Articulations that share a key cannot be told apart. The drum map is THE-219.
@@ -113,3 +113,44 @@ The existing effect driver `tests/desktop/parity-vst-plugin.mjs` still opened th
 **How verified.** Unit test `silent_output_zeroes_the_device_but_not_the_meters_or_the_frame_count` (run with `--features desktop-test`) plays a click through a callback twice: the silent run's device buffer is all zeros while `output_peak`, `rendered_frames` and `tick` equal the audible run's. Pure-function tests cover `f32`, `i16` and `u16` blocks and the variable's meaning. With silent output asserted by the driver first, `parity-vst-plugin.mjs`, `parity-vst-instrument.mjs` (full), `parity-drum-map.mjs`, `inspector-fixes.mjs` (14 checks) and `parity-midi-out.mjs` all passed on the rebuilt test app, with no selector fixes needed after the Plug-in dialog split. The ignored real-helper Rust tests (`plugin_*`, plug-in host `helper`) passed with the new drum period.
 
 **Limits.** The real-helper Rust tests never open an output device, so the mode does not apply to them. Silence is checked through the app's own report, not by recording the device. Drivers that launch the app without the shared helpers, and the two PowerShell-launched ones, were not run in this pass. macOS and Linux were not built with the feature. The test app was built with a copy of the build script kept outside the repository, whose frontend step ran only the notices step, `tsc` and `vite build`.
+
+## Installed EZdrummer startup · 28 November 2026
+
+TabPlayer loaded Toontrack EZdrummer 3 VST3 version 3.1.2 on Windows with the instrument's default state and a temporary TabPlayer plug-in library. The native live renderer and offline export rendered a fixed kick, snare and closed hi-hat sequence at 48 kHz. Before the fix, fast export weakened and delayed the kick by 1,566–1,949 frames and missed the closed hi-hat. Slowing the render helped later hits but left the first beat damaged. A 500 ms startup wait still missed the hi-hat in fast export. Two seconds before the first note preserved both a kick and a hi-hat on frame zero.
+
+The helper now waits off the audio callback before publishing an instrument as ready. Export waits once for the latest instrument startup, checks cancellation and reads each helper's current latency before creating its insert. Effect startup and export timing use their existing path. Live registration occurs only after the launch token is verified.
+
+Both frame-zero fixtures passed on the final patch. After compensating for the live renderer's 1,048-frame pipeline, live and exported attack positions matched within the probe's sample resolution. The first kick crossed 0.01 amplitude at frame 58 in both renders, and the first hi-hat crossed it at frame 10 in both. Each offline render produced all 168,000 frames. Native tests passed 56 service checks, 16 export unit checks and all 15 synthetic real-helper instrument and export checks. The tests cover late latency changes, export cancellation and helper retirement. Independent review cleared the patch. The local probe source is in `.analysis/vst3-ezdrummer-acceptance/vendor-drum-probe.rs`.
+
+This check used the default EZdrummer kit with the native headless renderer and no physical output device. The desktop follow-up below adds the editor and saved-state check.
+
+## Commercial editor and saved-state reopen · 28 November 2026
+
+An isolated Windows desktop build exercised `tests/desktop/acceptance-vst-real-plugin.mjs` through the current Plug-in dialog. The driver creates its own scores and verifies silent device output. It waits for Windows to expose the launched test executable's path before checking process identity. Both cases opened one helper-owned native editor window and closed it through TabPlayer.
+
+| Installed plug-in | Editor state | Reopen and WAV export |
+| --- | --- | --- |
+| EZdrummer 3 VST3 3.1.2 | Closing recorded one edit with a different state asset | A fresh process loaded the changed state and reached Ready. The stereo 48 kHz WAV had 288,000 frames, a peak of 0.43777 and different samples from the built-in kit. |
+| AtlasDSP DI Crank VST3 1.0.0 | Opening and closing kept the same state and added no edit | A fresh process reached Ready with the saved state. The 288,000-frame WAV differed from the built-in render. |
+
+The EZdrummer export's final half second was at the built-in render's noise floor. The test did not change controls inside either commercial editor. All 30 desktop driver contract tests passed. The local EZdrummer receipt and comparison WAV files are in `.analysis/desktop-smoke/vst-real-acceptance-kKmc2d`.
+
+## Commercial seek, loop and pan · 28 November 2026
+
+The isolated Windows preview reopened the saved EZdrummer score, sought to measure two at tick 3,840, and set a loop through tick 7,680. The native transport produced sound after the seek and completed two wraps. It still reported a hosted delay, with output peak 0.56053 after the wraps. Stop completed without an audio error and the slot stayed Ready. The live check uses native counters and meters. Exact event-by-event timing is covered by the synthetic instrument tests above.
+
+The Mixer pan control recorded −1 and +1 on the hosted drum track. Each resulting stereo export contained 288,000 frames at 48 kHz. From 0.3 to 1.4 seconds, the left export had RMS 0.05294 on the chosen channel and 0.00001527 on the other, a 70.80 dB difference. The right export had RMS 0.04913 on the chosen channel and 0.00001521 on the other, a 70.18 dB difference.
+
+The run used the same default EZdrummer 3.1.2 kit and silent desktop output as the editor check. The driver receipt and WAVs are in `.analysis/desktop-smoke/vst-real-acceptance-a474J8`. All 30 desktop driver contract tests passed. Owner listening remains open.
+
+## Kontakt and Nu Metal startup · 29 November 2026
+
+The Windows desktop build loaded GetGood Drums One Kit Wonder Nu Metal in the Kontakt 8.13.1 VST3 editor, saved its state with the score and reopened it. The two-bar fixture used the Nu Metal map to send MIDI 24, 26, 43 and 26 twice. The original desktop WAV held only dither until the first hi-hat, one second into the score. The same kick and snare sounded in the second bar.
+
+The native playback and fast export probes reproduced the missing opening hits using the saved Kontakt state. An extra four-second wait, export at real-time speed and substituting hi-hats for the opening hits all reproduced the gap. Processing silent input before the first musical block restored those hits. The helper now processes 1.1 seconds of silent blocks with the transport stopped before reporting an instrument as loaded. The score timeline and exported frame count are unchanged.
+
+The rebuilt helper rendered all eight Kontakt hits in native playback and offline export at 48 kHz. After accounting for live pipeline latency, both paths detected the opening kick 35 frames after its scheduled onset and the opening snare 22 frames after its onset. Every hit crossed 0.01 amplitude within 129 frames of its scheduled position. All 73 host unit tests and 37 Windows helper integration tests passed. The native probe output is in `.analysis/drum-map-kontakt/nu-metal-fixed-native.log`.
+
+EZdrummer 3.1.2 also passed the kick-first and hi-hat-first startup fixtures with the rebuilt helper. Both playback and export detected the opening kick after four frames and the opening hi-hat after seven frames. Each export still contained 168,000 frames.
+
+A matched Windows app and helper build reopened the saved Kontakt score and reached Ready. Its six-second stereo WAV contained all 288,000 frames and all eight expected hits. The longest measured attack offset was 124 frames. Playback after seeking to measure two completed two loop wraps with hosted audio. Hard-left and hard-right mixer exports gave the selected channel 66.21 dB and 66.19 dB more energy, respectively. The saved score's bytes were unchanged. The desktop run used silent device output. Owner listening remains open.

@@ -7,6 +7,8 @@ import { hasNoteAudio } from '../editor/note-audio';
 import { gpControllerEvents,prepareGpMidiScore } from '../interchange/automation';
 import { GOLPE_CHANNEL,golpeHits } from '../audio/golpe';
 import { mappedKey,resolveDrumMap } from '../audio/drum-map';
+import { scoreFromMusicClip } from '../editor/clipboard-source';
+import type { MusicClip } from '../editor/clipboard-types';
 import type { DrumMapRef } from '../edit-types';
 class TrackName extends midi.MidiEvent {
   constructor(track:number,readonly name:string){super(track,0,midi.MidiEventType.Meta);}
@@ -38,6 +40,17 @@ function shifted(event:midi.MidiEvent,tick:number,track:number):midi.MidiEvent {
 /** `drumMaps` is each track's stored drum map by track index; present, it is applied to percussion hits as playback applies it. Absent, nothing changes. */
 export interface MidiExportOptions { drumMaps?:ReadonlyArray<DrumMapRef|undefined> }
 export function exportMidi(score:model.Score,selection:ExportSelection,options:MidiExportOptions={}):Uint8Array {
+  return buildMidiFile(score,selection,options).toBinary();
+}
+
+/** GP8's Windows file paste treats event times as 480 PPQ, even if the header says otherwise. */
+export function exportClipboardMidi(clip:MusicClip):Uint8Array {
+  const score=scoreFromMusicClip(clip);
+  if(clip.kind==='phrase')for(const bar of score.masterBars)bar.isAnacrusis=true;
+  return buildMidiFile(score,{tracks:score.tracks.map(track=>track.index),range:null},{},480).toBinary();
+}
+
+function buildMidiFile(score:model.Score,selection:ExportSelection,options:MidiExportOptions,division?:480):midi.MidiFile {
   validateSelection(score.tracks.length,score.masterBars.length,selection,score.tracks.map(t=>t.staves.length));
   const source=new midi.MidiFile();source.format=midi.MidiFileFormat.MultiTrack;
   const prepared=prepareGpMidiScore(prepareMidiScore(selectStaves(score,selection)),new Settings());
@@ -89,7 +102,8 @@ export function exportMidi(score:model.Score,selection:ExportSelection,options:M
     written.set(pair,{on:pair.on.tick,off:pair.off.tick});
     pair.on.tick+=value.shift;pair.off.tick=pair.on.tick+value.length;pair.on.noteVelocity=pair.off.noteVelocity=value.velocity;
   }
-  const output=new midi.MidiFile();output.division=source.division;output.format=midi.MidiFileFormat.MultiTrack;
+  const output=new midi.MidiFile();output.division=division??source.division;output.format=midi.MidiFileFormat.MultiTrack;
+  const outputTick=(tick:number)=>division?Math.round(tick*division/source.division):tick;
   for(const track of selection.tracks)output.addEvent(new TrackName(remap.get(track)!,score.tracks[track].name));
   const bars=generator.tickLookup.masterBars.filter(b=>!selection.range||(b.masterBar.index>=selection.range.first&&b.masterBar.index<=selection.range.last));
   const segments:{start:number;end:number}[]=[];
@@ -102,15 +116,25 @@ export function exportMidi(score:model.Score,selection:ExportSelection,options:M
   for(const segment of segments) {
     const state=new Map<string,midi.MidiEvent>();
     for(const e of events){if(e.tick>segment.start)break;const key=stateKey(e);if(key)state.set(key,e);}
-    for(const e of state.values())output.addEvent(shifted(e,offset,conductor(e)?0:remap.get(e.track)!));
+    for(const e of state.values())output.addEvent(shifted(e,outputTick(offset),conductor(e)?0:remap.get(e.track)!));
     for(const e of events) {
       if(e.tick<segment.start||e.tick>=segment.end||e instanceof midi.EndOfTrackEvent||e instanceof midi.NoteOnEvent||e instanceof midi.NoteOffEvent||stateKey(e)&&e.tick===segment.start)continue;
       const track=conductor(e)?0:remap.get(e.track)!;
-      output.addEvent(shifted(e,e.tick-segment.start+offset,track));
+      output.addEvent(shifted(e,outputTick(e.tick-segment.start+offset),track));
     }
-    for(const pair of noteSpans){const {on,off}=pair,home=written.get(pair);if((home?.on??on.tick)>=segment.end||(home?.off??off.tick)<=segment.start)continue;const track=remap.get(on.track)!;const at=Math.min(Math.max(on.tick,segment.start),segment.end-1);output.addEvent(shifted(on,at-segment.start+offset,track));output.addEvent(shifted(off,Math.min(Math.max(off.tick,at+1),segment.end)-segment.start+offset,track));}
+    const end=outputTick(segment.end-segment.start+offset);
+    for(const pair of noteSpans){
+      const {on,off}=pair,home=written.get(pair);
+      if((home?.on??on.tick)>=segment.end||(home?.off??off.tick)<=segment.start)continue;
+      const track=remap.get(on.track)!;
+      const start=Math.min(outputTick(Math.max(on.tick-segment.start,0)+offset),end-1);
+      // Even the shortest attack must retain a note-off after resampling.
+      const stop=Math.min(Math.max(outputTick(off.tick-segment.start+offset),start+1),end);
+      output.addEvent(shifted(on,start,track));
+      output.addEvent(shifted(off,stop,track));
+    }
     offset+=segment.end-segment.start;
   }
-  for(let track=0;track<=selection.tracks.length;track++)output.addEvent(new midi.EndOfTrackEvent(track,offset));
-  return output.toBinary();
+  for(let track=0;track<=selection.tracks.length;track++)output.addEvent(new midi.EndOfTrackEvent(track,outputTick(offset)));
+  return output;
 }

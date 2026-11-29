@@ -1,14 +1,16 @@
 // @vitest-environment jsdom
 import { describe,expect,it } from 'vitest';
 import { LayoutMode,model,rendering,Settings } from '@coderline/alphatab';
+import { buildTempo,type TempoUnit } from '../editor/tempo-unit';
 import { applyEffectBandSpacing,EFFECT_BAND_PADDING_BOTTOM } from './effect-bands';
 
 /** THE-199: a tempo mark and a section name at the same bar start are stacked bands; the gap between them is display.effectBandPaddingBottom. */
-function render(configure:(settings:Settings)=>void) {
+function render(configure:(settings:Settings)=>void,bpm=108,unit:TempoUnit=2) {
   const score=new model.Score(),track=new model.Track();track.name='Guitar';
   const staff=new model.Staff();staff.stringTuning.tunings=[64,59,55,50,45,40];staff.showStandardNotation=true;staff.showTablature=true;track.addStaff(staff);score.addTrack(track);
   const master=new model.MasterBar();score.addMasterBar(master);
-  master.tempoAutomations=[model.Automation.buildTempoAutomation(false,0,108,2)];
+  const tempo=buildTempo(false,0,bpm,unit);
+  master.tempoAutomations=[tempo];
   const section=new model.Section();section.marker='Window';section.text='Window';master.section=section;
   const bar=new model.Bar(),voice=new model.Voice(),beat=new model.Beat();beat.duration=4;beat.isEmpty=false;
   const note=new model.Note();note.string=6;note.fret=3;beat.addNote(note);voice.addBeat(beat);bar.addVoice(voice);staff.addBar(bar);
@@ -19,9 +21,29 @@ function render(configure:(settings:Settings)=>void) {
   let svg='';renderer.partialRenderFinished.on(e=>{if(typeof e.renderResult==='string')svg+=e.renderResult;});
   renderer.renderScore(score,[0]);renderer.destroy();
   const y=(text:RegExp)=>{const m=svg.match(new RegExp(`<text[^>]* y="([0-9.]+)"[^>]*>${text.source}`));if(!m)throw new Error(`no ${text} in the render`);return Number(m[1]);};
-  return {tempo:y(/ = 108/),marker:y(/\[Window\] Window/)};
+  return {tempo:y(/ = \d/),marker:y(/\[Window\] Window/),svg,tempoValue:tempo.value};
 }
 describe('effect band spacing',()=>{
+  it.each([
+    [1,60583,false,40],[2,60581,false,80],[3,60581,true,120],
+    [4,60579,false,160],[5,60579,true,240],
+  ] as const)('draws the written tempo unit %i and keeps the quarter-note playback value',(unit,symbol,dotted,sounding)=>{
+    const result=render(applyEffectBandSpacing,80,unit);
+    const marking=result.svg.slice(0,result.svg.indexOf(' = '));
+    expect(marking).toContain(`&#${symbol};`);
+    expect(marking.includes('&#60599;')).toBe(dotted);
+    expect(result.svg).toContain(' = 80</text>');
+    expect(result.tempoValue).toBe(sounding);
+  });
+
+  it('formats a fractional BPM on the score without changing its automation value',()=>{
+    const bpm=141.76036117335482;
+    const result=render(applyEffectBandSpacing,bpm);
+    expect(result.svg).toContain(' = 141.76</text>');
+    expect(result.svg).not.toContain(String(bpm));
+    expect(result.tempoValue).toBe(bpm);
+  });
+
   it('clears the section name from the tempo mark by at least the shared padding more than alphaTab\'s default',()=>{
     const base=render(()=>{}),spaced=render(applyEffectBandSpacing);
     // The tempo band is first, so it does not move; the section band sits one padding below it.

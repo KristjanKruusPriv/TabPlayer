@@ -1,11 +1,11 @@
 # Guitar Pro 8 acceptance matrix kit (THE-61)
 
-**Nothing has been run in Guitar Pro 8.** The kit was written and tested here only against its own synthetic "returned" files. No Guitar Pro 8 was available or activated. Every statement below about what Guitar Pro will do is a question, not a result.
+All 22 authored fixtures opened, exported to MIDI and reopened from a separate native save on portable Guitar Pro 8.0.0 build 18. See the [28 November 2026 run](../validation/2026-11-28-gp8-acceptance-run.md) for the findings and remaining coverage.
 
 Tracker rows (`docs/validation/2026-10-15-gp8-parity-progress.md`):
 
-- **F26**: open, export and reopen all authored feature fixtures in the supplied target without data loss. Open: no executed original-GP8 feature matrix.
-- **F27**: field-level fixtures for every matrix field. Open: synthetic scores only, no proof of interoperability with original Guitar Pro 8.
+- **F26** requires opening, exporting and reopening all authored feature fixtures without data loss. The completed Windows run supports partial acceptance because the round trip still loses data. [Native acceptance review](../validation/2026-11-28-gp8-acceptance-run.md#f26-and-f27-review)
+- **F27** requires field-level fixtures for every matrix field. The native run and follow-up controls cover selected fields independently. [Native acceptance review](../validation/2026-11-28-gp8-acceptance-run.md#f26-and-f27-review)
 
 ## What the kit is
 
@@ -54,7 +54,7 @@ The checklist prints, for each file, the lines TabPlayer's own Guitar Pro export
 
 - `19-common-cut-mixed`: "2 bars set to the common/cut symbol will show numbers, because the Guitar Pro file holds one choice for the whole score (first at bar 1)". `18-common-cut-uniform` has no such line.
 - `20-curves-private`: lines for the slur, the bend or whammy bar with more than four points, bends and whammy bars with a style, and the sounding length, each "written only for TabPlayer".
-- `07-links`: "1 hammer-on or pull-off will not be linked to the same notes when this file is opened again (first at track 1, bar 2, beat 1)". I did not investigate why this hammer-on case triggers the warning; the warning is the app's own, and it is printed in the checklist as it is.
+- The original `07-links` fixture warned about a hammer-on in bar 2. Guitar Pro preserved the link in the native run. The fixture builder now registers the target on its final string and the regenerated checklist has no warning for this family. [Run notes](../validation/2026-11-28-gp8-acceptance-run.md)
 
 ## Steps for the person with an activated Guitar Pro 8
 
@@ -77,14 +77,14 @@ For each family, the XML of `Content/score.gpif` in the file the kit wrote again
 - **added**: none written, some in the Guitar Pro file (this is how a member such as `Content/Stylesheets/score.gpss` shows where Guitar Pro keeps the common/cut flag);
 - **not in either file**.
 
-For MIDI it reports the note count against the kit's expected count, the distinct note-on times against the expected beat starts (within 0.02 quarter), the last note end, the first tempo and tempo-event count, and whether every note is at key 0. It does not compare pitch.
+For MIDI it reports the note count across all tracks and compares the distinct note-on times across those tracks against the expected beat starts (within 0.02 quarter). It also reports the last note end, the first tempo and tempo-event count, and whether every note is at key 0. It does not compare pitch.
 
 ### What it cannot say
 
 - A **same** result means the element text matched. It does not mean Guitar Pro displays or plays it as written.
 - An **ABSENT** or **CHANGED** result may be Guitar Pro writing the same thing under a different element name or in another file inside the archive. The comparison cannot tell a lost feature from a renamed one. Your notes from looking at the score in Guitar Pro are what settle it.
 - For common and cut time, TabPlayer writes the flag into `Content/BinaryStylesheet`; `Content/Stylesheets/score.gpss` is written only when the source file already had one, so these files do not have it. Whether Guitar Pro 8 reads the legacy member, and what it shows in each bar, is what the two common/cut files ask.
-- Not covered: scale diagrams, backing audio, bar widths, password locks, staff display flags (slash and numbered staves), the Fine and Da Capo variants, anything in other archive members, and anything not listed above.
+- Outside the original 22 fixtures: scale diagrams, backing audio, bar widths, password locks, staff display flags (slash and numbered staves), the Fine and Da Capo variants, anything in other archive members, and anything not listed above. The supplementary native checks cover [scale diagrams on primary voices](../validation/2026-11-28-gp8-acceptance-run.md#scale-diagram-round-trip) and [four Da Capo routes with Fine, Coda and Double Coda targets](../validation/2026-11-28-gp8-acceptance-run.md#fine-and-da-capo-directions).
 - MIDI timing is **not judged** for the repeat, fermata and control families: Guitar Pro expands repeats in a MIDI export, and a fermata may lengthen playback. Trills, tremolo picking, brushes and grace notes can add or move note starts in other families without being faults.
 - For the fermata control, `collect` prints how Guitar Pro wrote the fermata, the seconds the last note ends after nominal, tempo events, and the per-bar start shift. It draws no conclusion. One fermata of one type and length answers only that case.
 - It reads a returned `.gp` only if it is a zip archive with `Content/score.gpif` (at most 64 MB archive, 48 MB for the XML, XML nesting at most 256, at most 2 million elements; stylesheet members at most 2 MB). A `.gpx` is not read. MIDI files over 8 MiB are not read. Unreadable files are reported and the rest are still compared.

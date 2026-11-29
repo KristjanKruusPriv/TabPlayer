@@ -14,6 +14,7 @@ import type { HarmonyChord } from '../editor/harmony-types';
 import { applyLyricsEdit } from '../editor/lyrics';
 import { setPartialCapo } from '../editor/partial-capo';
 import { buildTempo } from '../editor/tempo-unit';
+import { prepareScoreTimers } from '../editor/timers';
 import { initializeTimeSignatureSource, setTimeSignatureIntent } from '../editor/time-signature-source';
 
 export const KIT_BPM = 120;
@@ -54,7 +55,13 @@ const point = (offset: number, value: number) => new model.BendPoint(offset, val
 const round = (x: number) => Math.round(x * 1000) / 1000;
 const noteSpec = (index: number, tuning: number[]) => ({ string: Math.max(1, tuning.length - (index % 3)), fret: 2 + (index % 5) });
 const chordAt = (score: model.Score, bar: number, beat: number, chord: HarmonyChord) => applyHarmonyEdit(score, { type: 'setHarmonyChord', target: { track: 0, staff: 0, bar, voice: 0, beat }, chord, fillEmptyBeat: false }, bar + 1);
-const link = (from: model.Note, to: model.Note, a: Partial<model.Note>, b: Partial<model.Note>) => { Object.assign(from, a); Object.assign(to, b); };
+const link = (from: model.Note, to: model.Note, a: Partial<model.Note>, b: Partial<model.Note>) => {
+  const beat = to.beat;
+  beat.removeNote(to);
+  Object.assign(from, a);
+  Object.assign(to, b);
+  beat.addNote(to);
+};
 const commonCut = (score: model.Score, intents: boolean[], shown: boolean[]) => {
   initializeTimeSignatureSource(score, null);
   score.masterBars.forEach((master, i) => { master.timeSignatureCommon = shown[i]; setTimeSignatureIntent(master, intents[i]); });
@@ -140,8 +147,8 @@ export const KIT_FAMILIES: KitFamily[] = [
     id: 'links', title: 'Ties, hammer-ons and slides',
     look: 'A tie, a hammer-on/pull-off, a shift slide, a legato slide, slides into the note from below and out downward.',
     cases: [
-      { name: 'tie', build: (c) => { const [a, b] = c.notes; b.fret = a.fret; b.string = a.string; link(a, b, { tieDestination: b }, { tieOrigin: a, isTieDestination: true }); } },
-      { name: 'hammer-on', build: (c) => { const [a, b] = c.notes; b.string = a.string; b.fret = a.fret + 2; link(a, b, { isHammerPullOrigin: true, hammerPullDestination: b }, { hammerPullOrigin: a }); } },
+      { name: 'tie', build: (c) => { const [a, b] = c.notes; link(a, b, { tieDestination: b }, { fret: a.fret, string: a.string, tieOrigin: a, isTieDestination: true }); } },
+      { name: 'hammer-on', build: (c) => { const [a, b] = c.notes; link(a, b, { isHammerPullOrigin: true, hammerPullDestination: b }, { fret: a.fret + 2, string: a.string, hammerPullOrigin: a }); } },
       { name: 'shift slide', build: (c) => { c.notes[0].slideOutType = model.SlideOutType.Shift; } },
       { name: 'legato slide', build: (c) => { c.notes[0].slideOutType = model.SlideOutType.Legato; } },
       { name: 'slide in from below', build: (c) => { c.notes[0].slideInType = model.SlideInType.IntoFromBelow; } },
@@ -192,7 +199,7 @@ export const KIT_FAMILIES: KitFamily[] = [
       { name: 'tap', build: (c) => { c.beats[0].tap = true; } },
       { name: 'wah open', build: (c) => { c.beats[0].wahPedal = model.WahPedal.Open; } },
       { name: 'barre full at fret 3', build: (c) => { c.beats[0].barreFret = 3; c.beats[0].barreShape = model.BarreShape.Full; } },
-      { name: 'timer 45 s', build: (c) => { c.beats[0].showTimer = true; c.beats[0].timer = 45; } },
+      { name: 'timer at 24 s', build: (c) => { c.beats[0].showTimer = true; } },
     ],
     elements: ['Property[Brush]', 'Arpeggio', 'XProperty', 'Property[PickStroke]', 'Tremolo', 'Property[Rasgueado]', 'Property[Slapped]', 'Property[Popped]', 'Property[Tapped]', 'Wah', 'Property[BarreFret]', 'Property[BarreString]', 'Timer'],
   },
@@ -302,7 +309,7 @@ export const KIT_FAMILIES: KitFamily[] = [
   {
     id: 'partial-capo', title: 'Partial capo',
     look: 'One track with a partial capo on fret 2 over strings 1 to 3 (the three highest). Look at the capo display and the fret numbers.',
-    tracks: [{ name: 'Partial capo', short: 'PCap', build: (t) => { setPartialCapo(t.staff, { fret: 2, strings: [1, 2, 3] }); } }],
+    tracks: [{ name: 'Partial capo', short: 'PCap', build: (t) => { setPartialCapo(t.staff, { fret: 2, strings: [4, 5, 6] }); } }],
     cases: [{ name: 'plain bar 1', build: () => {} }, { name: 'plain bar 2', build: () => {} }],
     elements: ['Property[PartialCapoFret]', 'Property[PartialCapoStringFlags]'],
   },
@@ -331,6 +338,7 @@ export function buildFamilyScore(family: KitFamily): { score: model.Score; setti
     score.addMasterBar(master);
   });
   const expected: KitExpected = { notes: 0, onsets: [], quarters: 0 };
+  const onsets = new Set<number>();
   trackDefs.forEach((def, trackIndex) => {
     const track = new model.Track(), staff = new model.Staff(), tuning = def.percussion ? [] : (def.tuning ?? GUITAR_TUNING);
     track.name = def.name; track.shortName = def.short ?? def.name.slice(0, 4);
@@ -360,25 +368,25 @@ export function buildFamilyScore(family: KitFamily): { score: model.Score; setti
       for (const [size, duration] of [[1, model.Duration.Quarter], [0.5, model.Duration.Eighth], [0.25, model.Duration.Sixteenth]] as const) {
         while (remaining >= size - 1e-9) { const rest = new model.Beat(); rest.duration = duration; rest.isEmpty = false; voice.addBeat(rest); remaining -= size; }
       }
-      if (trackIndex === 0) {
-        let at = cursor;
-        for (const beat of beats) {
-          const sounding = beat.notes.filter((n) => !n.isTieDestination);
-          if (sounding.length) { expected.onsets.push(round(at)); expected.notes += sounding.length; }
-          at += quartersOf(beat);
-        }
-        cursor += barQuarters; expected.quarters = cursor;
+      let at = cursor;
+      for (const beat of beats) {
+        const sounding = beat.notes.filter((n) => !n.isTieDestination);
+        if (sounding.length) { onsets.add(round(at)); expected.notes += sounding.length; }
+        at += quartersOf(beat);
       }
+      cursor += barQuarters; expected.quarters = cursor;
     });
   });
   family.post?.(score);
   score.finish(settings);
+  expected.onsets = [...onsets].sort((a, b) => a - b);
   return { score, settings, expected };
 }
 
 export function buildKit(): KitFile[] {
   return KIT_FAMILIES.map((family, index) => {
     const { score, settings, expected } = buildFamilyScore(family);
+    prepareScoreTimers(score);
     const warnings = gpLosses(score);
     const bytes = exportGpInterchange(score, settings);
     const meta: KitFamilyMeta = {

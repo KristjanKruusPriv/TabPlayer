@@ -30,9 +30,9 @@ vi.mock('@coderline/alphatab',async original=>({...await original<typeof import(
 function event<T>(installed?:(handler:(value:T)=>void)=>void){const handlers=new Set<(value:T)=>void>();return {handlers,on:(handler:(value:T)=>void)=>{handlers.add(handler);installed?.(handler);return()=>handlers.delete(handler);},off:(handler:(value:T)=>void)=>handlers.delete(handler),emit:(value:T)=>{for(const handler of handlers)handler(value);}};}
 function beatBounds(beat:model.Beat){const bounds=new rendering.BeatBounds();bounds.beat=beat;bounds.realBounds=new rendering.Bounds(beat.index*50,beat.voice.index*100,50,60);for(const [index,note] of beat.notes.entries()){const noteBounds=new rendering.NoteBounds();noteBounds.note=note;noteBounds.noteHeadBounds=new rendering.Bounds(beat.index*50+8,10+index*15,12,9);bounds.addNote(noteBounds);}return bounds;}
 type FakeView={beatMouseMove:ReturnType<typeof event<model.Beat>>;beatMouseUp:ReturnType<typeof event<model.Beat|null>>;renderStarted:ReturnType<typeof event<boolean>>;postRenderFinished:ReturnType<typeof event<void>>;playbackRangeHighlightChanged:ReturnType<typeof event<PlaybackHighlightChangeEventArgs>>;highlighted:[model.Beat,model.Beat]|null;rangeEndpoints:[model.Beat,model.Beat]|null;boundsLookup:{getBeatAtPos:(x:number,y:number)=>model.Beat|null;findBeat:(beat:model.Beat)=>rendering.BeatBounds|null;findBeats:(beat:model.Beat)=>rendering.BeatBounds[]};playbackRange:{startTick:number;endTick:number}};
-function setup(initial:MusicSelection|null=null,score=music()){
+function setup(initial:MusicSelection|null=null,score=music(),selectionGrid?:()=>number){
   const changes:(MusicSelection|null)[]=[],onSelect=vi.fn();
-  function Harness(){const [selected,setSelected]=useState(initial);return <ScoreView score={score} track={0} zoom={100} profile="ScoreTab" playback={null} onSelect={onSelect} editorSelection={selected} onEditorSelection={next=>{changes.push(next);setSelected(next);}}/>;}
+  function Harness(){const [selected,setSelected]=useState(initial);return <ScoreView score={score} track={0} zoom={100} profile="ScoreTab" playback={null} onSelect={onSelect} editorSelection={selected} selectionGrid={selectionGrid} onEditorSelection={next=>{changes.push(next);setSelected(next);}}/>;}
   const result=render(<Harness/>),api=view.api as FakeView,notation=screen.getByLabelText('Music notation');
   const beat=(index:number)=>score.tracks[0].staves[0].bars[0].voices[0].beats[index];
   const down=(index:number,options:Record<string,unknown>={},noteIndex?:number)=>{fireEvent.mouseDown(notation,{button:0,...options});act(()=>{view.beat?.(beat(index));if(noteIndex!==undefined)view.note?.(beat(index).notes[noteIndex]);});};
@@ -253,8 +253,29 @@ it('uses highlight bounds for endpoint handles and resizes through public hit-te
   expect(changes.at(-1)).toEqual({kind:'range',range:{start:{bar:0,tick:0},end:{bar:1,tick:0},lanes:[{track:0,staff:0,voice:0}]}});
   expect(api.playbackRange).toEqual({startTick:1920,endTick:3840});
 });
+it('drags the end handle into a held beat in a free-time measure',()=>{
+  const score=music(),voice=score.tracks[0].staves[0].bars[0].voices[0];
+  score.masterBars[0].isFreeTime=true;
+  voice.beats[0].duration=model.Duration.Half;
+  voice.beats.splice(2);
+  score.finish(new Settings());
+  const initial:MusicSelection={kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick:2880},lanes:[{track:0,staff:0,voice:0}]}};
+  const {api,beat,changes}=setup(initial,score,()=>480);
+  const end=screen.getByRole('button',{name:'Resize selection end'});
+  api.boundsLookup.getBeatAtPos=()=>beat(0);
+  fireEvent.mouseDown(end,{button:0});fireEvent.mouseMove(document,{clientX:55,clientY:70});fireEvent.mouseUp(document);
+  expect(changes.at(-1)).toEqual({kind:'range',range:{...initial.range,end:{bar:0,tick:960}}});
+});
 it('disposes public render/highlight/drag subscriptions on unmount',()=>{
   const {api,unmount}=setup();expect(api.postRenderFinished.handlers.size).toBe(1);unmount();expect(api.postRenderFinished.handlers.size).toBe(0);expect(api.playbackRangeHighlightChanged.handlers.size).toBe(0);expect(api.beatMouseMove.handlers.size).toBe(0);
+});
+it('keeps the partial start when the end handle is dragged out of the same held note',()=>{
+  const initial:MusicSelection={kind:'range',range:{start:{bar:0,tick:240},end:{bar:0,tick:720},lanes:[{track:0,staff:0,voice:0}]}};
+  const {api,beat,changes}=setup(initial);expect(api.highlighted).toEqual([beat(0),beat(0)]);
+  const start=screen.getByRole('button',{name:'Resize selection start'}),end=screen.getByRole('button',{name:'Resize selection end'});
+  expect(parseFloat(start.style.left)).toBeLessThan(parseFloat(end.style.left));
+  api.boundsLookup.getBeatAtPos=()=>beat(2);fireEvent.mouseDown(end,{button:0});fireEvent.mouseMove(document,{clientX:140,clientY:70});fireEvent.mouseUp(document);
+  expect(changes.at(-1)).toEqual({kind:'range',range:{...initial.range,end:{bar:0,tick:2880}}});
 });
 it('keeps both resize handles on one voice when the selection spans several lanes',()=>{
   const score=music(),staff=score.tracks[0].staves[0];for(const bar of staff.bars){const voice=new model.Voice();for(let index=0;index<4;index++){const beat=new model.Beat();beat.duration=4;beat.isEmpty=false;voice.addBeat(beat);}bar.addVoice(voice);}score.finish(new Settings());

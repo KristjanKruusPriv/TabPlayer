@@ -1,4 +1,5 @@
 import { mkdir, copyFile, readdir } from 'node:fs/promises';
+import './patch-alphatab.mjs';
 
 const distribution = new URL('../node_modules/@coderline/alphatab/dist/', import.meta.url);
 for (const folder of ['font','soundfont']) {
@@ -14,3 +15,4 @@ for (const name of ['alphaTab.mjs','alphaTab.core.mjs','alphaTab.worker.mjs','al
 }
 await copyFile(new URL('../LICENSE',distribution),new URL('LICENSE',destination));
 await copyFile(new URL('../LICENSE.header',distribution),new URL('LICENSE.header',destination));
+await copyFile(new URL('patch-alphatab.mjs',import.meta.url),new URL('patch-alphatab.mjs',destination));

@@ -5,6 +5,62 @@ use tabplayer_lib::{
 };
 
 #[test]
+fn new_guitar_pro_import_persists_its_loading_modes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trills.tabplayer");
+    let bytes = include_bytes!("../../src/interchange/fixtures/gp8-clipboard-boundary.gp");
+    let imported = Project::from_file("trills.gp".into(), bytes);
+    let mut wire = serde_json::to_value(&imported).unwrap();
+    assert_eq!(wire["base"]["readGpTrillRates"], true);
+    assert_eq!(wire["base"]["readGpBendHolds"], true);
+    assert_eq!(wire["base"]["readGpPitchedNotes"], true);
+    assert_eq!(
+        serde_json::to_value(imported.view()).unwrap()["base"],
+        wire["base"]
+    );
+    write_project(&path, &imported).unwrap();
+    assert_eq!(read_project(&path).unwrap(), imported);
+
+    let mut without_pitched_notes = wire.clone();
+    without_pitched_notes["base"]
+        .as_object_mut()
+        .unwrap()
+        .remove("readGpPitchedNotes");
+    let previous: Project = serde_json::from_value(without_pitched_notes.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(previous).unwrap(),
+        without_pitched_notes
+    );
+    without_pitched_notes["base"]["readGpPitchedNotes"] = false.into();
+    assert!(serde_json::from_value::<Project>(without_pitched_notes).is_err());
+
+    let mut without_bend_holds = wire.clone();
+    without_bend_holds["base"]
+        .as_object_mut()
+        .unwrap()
+        .remove("readGpBendHolds");
+    let previous: Project = serde_json::from_value(without_bend_holds.clone()).unwrap();
+    assert_eq!(serde_json::to_value(previous).unwrap(), without_bend_holds);
+    without_bend_holds["base"]["readGpBendHolds"] = false.into();
+    assert!(serde_json::from_value::<Project>(without_bend_holds).is_err());
+
+    wire["base"]
+        .as_object_mut()
+        .unwrap()
+        .remove("readGpTrillRates");
+    let old: Project = serde_json::from_value(wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&old).unwrap(), wire);
+    wire["base"]["readGpTrillRates"] = false.into();
+    assert!(serde_json::from_value::<Project>(wire).is_err());
+    let legacy = Project::from_file("legacy.gp5".into(), b"legacy guitar pro");
+    assert!(
+        serde_json::to_value(legacy).unwrap()["base"]
+            .get("readGpTrillRates")
+            .is_none()
+    );
+}
+
+#[test]
 fn a_native_file_round_trips_original_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("song.tabplayer");
@@ -13,6 +69,9 @@ fn a_native_file_round_trips_original_bytes() {
         filename: "song.gp".into(),
         bytes_base64: "aGVsbG8=".into(),
         sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
+        read_gp_trill_rates: false,
+        read_gp_bend_holds: false,
+        read_gp_pitched_notes: false,
     };
     write_project(&path, &project).unwrap();
     assert_eq!(read_project(&path).unwrap(), project);
@@ -93,6 +152,9 @@ fn file_project() -> Project {
         filename: "song.gp".into(),
         bytes_base64: "aGVsbG8=".into(),
         sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
+        read_gp_trill_rates: false,
+        read_gp_bend_holds: false,
+        read_gp_pitched_notes: false,
     };
     project
 }
@@ -245,6 +307,9 @@ fn compact_committed_history_strips_default_alphatab_fields_and_hollows_deleted_
         links: vec![],
         harmony: None,
         held: None,
+        exits: None,
+        gp_sounds: None,
+        scale_diagrams: None,
     };
 
     // Edit 0: import track 1 (which will be removed in Edit 1)

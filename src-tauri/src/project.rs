@@ -82,6 +82,16 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn present_gp_read_marker<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(D::Error::custom(
+            "A Guitar Pro import marker is only ever true.",
+        ))
+    }
+}
+
 impl<'de> Deserialize<'de> for Project {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -192,6 +202,25 @@ pub enum BaseDocument {
         filename: String,
         bytes_base64: Arc<str>,
         sha256: String,
+        /// Set by new GP imports. Older projects replay with the loader they were authored against.
+        #[serde(
+            default,
+            skip_serializing_if = "is_false",
+            deserialize_with = "present_gp_read_marker"
+        )]
+        read_gp_trill_rates: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "is_false",
+            deserialize_with = "present_gp_read_marker"
+        )]
+        read_gp_bend_holds: bool,
+        #[serde(
+            default,
+            skip_serializing_if = "is_false",
+            deserialize_with = "present_gp_read_marker"
+        )]
+        read_gp_pitched_notes: bool,
     },
 }
 
@@ -282,11 +311,18 @@ impl Project {
     }
 
     pub fn from_file(filename: String, bytes: &[u8]) -> Self {
+        // The ZIP header carries member names uncompressed. The score reader validates the archive and reads GPIF.
+        let gpif = b"Content/score.gpif";
+        let has_gpif = bytes.starts_with(b"PK\x03\x04")
+            && bytes.windows(gpif.len()).any(|window| window == gpif);
         Self {
             base: BaseDocument::File {
                 filename,
                 bytes_base64: STANDARD.encode(bytes).into(),
                 sha256: format!("{:x}", Sha256::digest(bytes)),
+                read_gp_trill_rates: has_gpif,
+                read_gp_bend_holds: has_gpif,
+                read_gp_pitched_notes: has_gpif,
             },
             ..Self::blank()
         }

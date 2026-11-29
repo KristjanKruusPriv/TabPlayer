@@ -53,7 +53,7 @@ try {
       await view.getByRole('group',{name:'Keyboard'}).waitFor();const keys=[...new Set(expected.map(note=>note.key))].sort((a,b)=>a-b);
       await page.waitForFunction(keys=>JSON.stringify([...document.querySelectorAll('.instrument-view g[data-key][data-active="true"]')].map(node=>Number(node.dataset.key)).sort((a,b)=>a-b))===JSON.stringify(keys),keys);
     } else {
-      await view.getByRole('img',{name:'Drum kit'}).waitFor();const labels=expected.map(note=>metadata.notes.find(item=>item.trackId===note.trackId&&item.key===note.key&&item.startTick===note.startTick)?.drum).filter(Boolean);
+      await view.getByRole('group',{name:'Drum kit',exact:true}).waitFor();const labels=expected.map(note=>metadata.notes.find(item=>item.trackId===note.trackId&&item.key===note.key&&item.startTick===note.startTick)?.drum).filter(Boolean);
       for(const label of labels)await view.locator('.instrument-note').filter({hasText:label}).waitFor();assert.equal(await view.locator('g[data-drum][data-active="true"]').count()+await view.locator('[data-percussion-key][data-active="true"],[data-percussion][data-active="true"]').count(),new Set(expected.map(note=>note.key)).size);
     }
     return expected.map(note=>({id:note.id,key:note.key,startTick:note.startTick,endTick:note.endTick}));
@@ -63,6 +63,11 @@ try {
   for(const track of metadata.tracks) {
     await button(`Track ${track.index+1}: ${track.name}`);const native=await status();assert.equal(native.tick,paused.tick);assert.equal(native.generation,opened.generation);
     const notes=await assertView(track,native);cases.push({track:track.name,mode:track.instrument,stringCount:track.tuning.length,nativeTick:native.tick,notes});await view.screenshot({path:join(directory,`instrument-${track.instrument}.png`)});
+    if(track.instrument==='drums') {
+      const crash=view.getByRole('button',{name:'Select Crash in the score, bar 1, beat 1',exact:true});
+      await crash.locator('.drum-area').click();
+      await page.waitForFunction(()=>/^Bar 1 · Beat 1 · Note 2/.test(document.querySelector('.statusbar-position')?.textContent??''));
+    }
   }
   await button('Track 1: Guitar9');await mode.selectOption('keys');await assertView(metadata.tracks[0],await status(),'keys');await mode.selectOption('guitar');await assertView(metadata.tracks[0],await status(),'guitar');await mode.selectOption('auto');
   await button('Hide instrument');assert.equal(await view.count(),0);await button('Show instrument');await assertView(metadata.tracks[0],await status());

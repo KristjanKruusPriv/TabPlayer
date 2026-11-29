@@ -4661,6 +4661,120 @@ mod tests {
         document.practice.count_in.bars = 1;
         document
     }
+
+    #[test]
+    #[ignore = "Run alone in release to measure the output callback against a block deadline."]
+    fn backing_and_score_fit_the_output_callback_deadline() {
+        const RATE: u32 = 48_000;
+        const FRAMES: usize = 128;
+        const BLOCKS: usize = RATE as usize / FRAMES;
+        let mut document = counted_document();
+        let plan = Arc::make_mut(&mut document.plan);
+        plan.tracks = serde_json::from_value(serde_json::json!([
+            {"id":"guitar","program":25,"percussion":false},
+            {"id":"bass","program":33,"percussion":false},
+            {"id":"drums","program":0,"percussion":true}
+        ]))
+        .unwrap();
+        for track in &plan.tracks {
+            document.settings.sounds.insert(
+                track.id.clone(),
+                crate::settings::TrackSound {
+                    voice_id: Some("gm".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        for beat in 0..4 {
+            for (track, channel, keys) in [
+                ("guitar", 0, &[52, 59, 64][..]),
+                ("bass", 1, &[28][..]),
+                ("drums", 9, &[36, 42][..]),
+            ] {
+                for &key in keys {
+                    for (kind, tick) in [("noteOn", beat * 960), ("noteOff", beat * 960 + 840)] {
+                        plan.midi.push(serde_json::from_value(serde_json::json!({
+                            "type":kind,"trackId":track,"channel":channel,"key":key,"velocity":90,"tick":tick
+                        })).unwrap());
+                    }
+                }
+            }
+        }
+        plan.midi.sort_by(|a, b| a.tick().total_cmp(&b.tick()));
+        let audio = Arc::new(DecodedAudio {
+            sample_rate: RATE,
+            channels: 2,
+            frames: Arc::new(
+                (0..RATE * 2)
+                    .map(|frame| {
+                        let t = frame as f64 / f64::from(RATE);
+                        let age = t % 0.37;
+                        let envelope = (age / 0.003).min(1.0) * (-age / 0.3).exp();
+                        let sample = (0.15 * (std::f64::consts::TAU * 41.2 * t).sin()
+                            + 0.07 * (std::f64::consts::TAU * 82.4 * t).sin())
+                            * envelope;
+                        [sample as f32, (sample * 0.9) as f32]
+                    })
+                    .collect(),
+            ),
+        });
+        let start = |document: &PreparedDocument| {
+            let mut output = HeadlessOutput::new(RATE);
+            output.callback.transport.install_with_practice(
+                AudioService::renderer_with_callback_frames(document, RATE, FRAMES).unwrap(),
+                1,
+                false,
+                document.practice,
+            );
+            output
+                .callback
+                .transport
+                .command(TransportCommand::Play { generation: 1 })
+                .unwrap();
+            output
+        };
+        // The control omits backing and click so a silent synth route cannot satisfy the probe.
+        document.practice = practice(1.0, false);
+        let mut block = [0.0; FRAMES * 2];
+        let mut control = start(&document);
+        for _ in 0..8 {
+            control.render(&mut block, 2);
+        }
+        assert!(block.iter().any(|sample| sample.abs() > 0.001));
+        document.backing = Some(audio);
+        let mut backed_control = start(&document);
+        let mut backed = [0.0; FRAMES * 2];
+        for _ in 0..8 {
+            backed_control.render(&mut backed, 2);
+        }
+        assert!(backed.iter().zip(block).any(|(&a, b)| (a - b).abs() > 0.01));
+        let deadline = Duration::from_secs_f64(FRAMES as f64 / f64::from(RATE));
+        for speed in [0.5, 0.75, 1.5] {
+            document.practice = practice(speed, true);
+            let mut output = start(&document);
+            let mut times = [Duration::ZERO; BLOCKS];
+            for elapsed in &mut times {
+                let started = std::time::Instant::now();
+                output.render(&mut block, 2);
+                *elapsed = started.elapsed();
+                std::hint::black_box(&block);
+            }
+            times.sort_unstable();
+            let peak = times[BLOCKS - 1];
+            eprintln!(
+                "{:.0}%: {BLOCKS} callbacks, p99 {:.3} ms, worst {:.3} ms, deadline {:.3} ms",
+                speed * 100.0,
+                times[BLOCKS * 99 / 100].as_secs_f64() * 1000.0,
+                peak.as_secs_f64() * 1000.0,
+                deadline.as_secs_f64() * 1000.0,
+            );
+            let status = output.callback.transport.status();
+            assert_eq!(status.speed, speed);
+            assert_eq!(status.rendered_frames, (BLOCKS * FRAMES) as u64);
+            assert!(peak < deadline, "callback deadline missed at speed {speed}");
+        }
+    }
+
     fn recreate(
         old: &mut CallbackTransport,
         document: &PreparedDocument,

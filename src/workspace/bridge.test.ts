@@ -14,6 +14,30 @@ async function bridges(desktopTest=false){
   return {document:await import('../bridge'),audio:await import('../audio/bridge'),exports:await import('../export/bridge')};
 }
 
+it.each([['Windows NT 10.0',true],['Macintosh; Intel Mac OS X',false],['X11; Linux x86_64',false]] as const)(
+  'routes system MIDI and text through the native clipboard on %s',async(userAgent,guitarPro)=>{
+    const ua=vi.spyOn(navigator,'userAgent','get').mockReturnValue(userAgent);
+    try{
+      const {document:api}=await bridges(),bridge=api.createDocumentBridge('document-a');
+      const midi=new Uint8Array([77,84,104,100]);
+      const text={sequence:4,text:'e|--0--|'};
+      native.invoke.mockResolvedValueOnce(3).mockResolvedValueOnce(midi.buffer).mockResolvedValueOnce(4)
+        .mockResolvedValueOnce(text).mockResolvedValueOnce(5);
+      expect(await bridge.copyMidiFile!(midi)).toBe(3);
+      expect(await bridge.readMidiClipboard!(true,3)).toEqual(midi);
+      expect(await bridge.clipboardSequence!()).toBe(4);
+      expect(await bridge.readClipboardText!()).toEqual(text);
+      expect(await bridge.writeClipboardText!(text.text)).toBe(5);
+      expect(native.invoke.mock.calls).toEqual([
+        ['copy_midi_file',midi],['read_midi_clipboard',{skipOwn:true,ignoredSequence:3}],
+        ['clipboard_sequence'],['read_clipboard_text'],['write_clipboard_text',{text:text.text}],
+      ]);
+      expect(!!bridge.guitarProCopySequence).toBe(guitarPro);
+      expect(!!bridge.copyToGuitarPro).toBe(guitarPro);
+      expect(!!bridge.readGuitarProPhrase).toBe(guitarPro);
+    }finally{ua.mockRestore();}
+  });
+
 it('addresses every document mutation with the captured document and supplied revision',async()=>{
   const {document:api}=await bridges(),bridge=api.createDocumentBridge('document-a');
   const command={type:'setRest' as const,target:{track:0,staff:0,bar:0,voice:0,beat:0}};
