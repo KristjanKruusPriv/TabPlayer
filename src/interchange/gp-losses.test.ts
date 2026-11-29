@@ -11,6 +11,8 @@ import { defaultDocumentSettings } from '../document-settings';
 import { curveLosses } from './curves';
 import { readLegacyStylesheetSymbol } from './stylesheet-legacy';
 import { setTimeSignatureIntent } from '../editor/time-signature-source';
+import { applyStructureEdit } from '../editor/structure';
+import { setPartialCapo } from '../editor/partial-capo';
 
 const settings=new Settings();
 const gpif='Content/score.gpif';
@@ -70,6 +72,54 @@ const put=(score:model.Score,bar:number,beat:number,string:number)=>{
 };
 
 describe('GP 7/8 export loss list',()=>{
+  it('writes a shared MusicXML double barline and warns where a separate dotted barline is lost',()=>{
+    const part=(id:string,pitch:string,dotted:boolean)=>{
+      const note=`<note><pitch><step>${pitch}</step><octave>4</octave></pitch><duration>4</duration><voice>1</voice><type>whole</type></note>`;
+      const barline=(style:string)=>`<barline location="right"><bar-style>${style}</bar-style></barline>`;
+      return `<part id="${id}">
+        <measure number="1"><attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>${note}${barline('light-light')}</measure>
+        <measure number="2">${note}${dotted?barline('dotted'):''}</measure>
+        <measure number="3">${note}${barline('light-heavy')}</measure></part>`;
+    };
+    const score=loadInterchangeScore(strToU8(`<score-partwise version="4.0"><part-list>
+      <score-part id="A"><part-name>Lead</part-name></score-part><score-part id="B"><part-name>Bass</part-name></score-part>
+      </part-list>${part('A','C',false)}${part('B','G',true)}</score-partwise>`),settings);
+    const style=model.BarLineStyle;
+    const lines=(source:model.Score)=>source.tracks.map(track=>track.staves[0].bars.map(bar=>bar.getActualBarLineRight()));
+    const before=[[style.LightLight,style.Regular,style.LightHeavy],[style.LightLight,style.Dotted,style.LightHeavy]];
+    expect(lines(score)).toEqual(before);
+    expect(gpLosses(score)).toEqual(['1 barline style is omitted (first at track 2, bar 2)']);
+    expect(gpLosses(selectScore(score,{tracks:[0],range:null}))).toEqual([]);
+    const exported=loadInterchangeScore(exportGpInterchange(score,settings),settings);
+    expect(exported.masterBars.map(bar=>[bar.isDoubleBar,bar.isFreeTime])).toEqual([[true,false],[false,false],[false,false]]);
+    expect(lines(exported)).toEqual([before[0],before[0]]);
+    expect(lines(score)).toEqual(before);
+    expect(score.masterBars[0].isDoubleBar).toBe(false);
+  });
+
+  it('does not apply a double barline to another staff or replace a repeat or free-time boundary',()=>{
+    const score=build(4,2),style=model.BarLineStyle;
+    score.masterBars[1].isFreeTime=true;
+    score.masterBars[2].repeatCount=2;
+    score.tracks[0].staves[0].bars.slice(0,3).forEach(bar=>{bar.barLineRight=style.LightLight;});
+    score.tracks[1].staves[0].bars[1].barLineRight=style.LightLight;
+    score.tracks[0].staves[0].bars[0].barLineLeft=style.Heavy;
+    expect(gpLosses(score)).toEqual(['5 barline styles are omitted (first at track 1, bar 1)']);
+    const output=loadInterchangeScore(exportGpInterchange(score,settings),settings);
+    expect(output.masterBars.map(bar=>[bar.isDoubleBar,bar.isFreeTime,bar.repeatCount])).toEqual([
+      [false,false,0],[false,true,0],[false,false,2],[false,false,0],
+    ]);
+  });
+
+  it('warns about the tested partial-capo incompatibility only when the staff is selected',()=>{
+    const score=build(1,2);
+    setPartialCapo(score.tracks[1].staves[0],{fret:2,strings:[4,5,6]});
+    expect(gpLosses(score)).toEqual([
+      'Guitar Pro 8.0.0 build 18 may change partial capo string positions and sounding pitches',
+    ]);
+    expect(gpLosses(selectScore(score,{tracks:[0],range:null}))).toEqual([]);
+  });
+
   it('reports nothing for links the reader restores to the same notes, and nothing for an ordinary score',()=>{
     const score=build(6);tie(noteAt(score,0,0),noteAt(score,0,1));hammer(noteAt(score,1,3),noteAt(score,2,0));slide(noteAt(score,3,0),noteAt(score,3,1));
     expect(gpLosses(score)).toEqual(curveLosses(score));
@@ -417,9 +467,9 @@ describe('GP 7/8 export loss list',()=>{
     const authoredParts=Uint8Array.from([...int32(4),0,...int32(3),...flags,...flags.flatMap(flag=>[0,...int32(1),flag]),...int32(1)]);
     const authoredLayout=Uint8Array.from([...int32(4),0,0,255,0,255,255,255,255,255,255,255,255]);
     const sentinel=strToU8('a view the source file defined');
-    function source() {
+    function source(parts=authoredParts) {
       const entries=unzipSync(exportGpInterchange(build(2,3),settings));
-      entries['Content/PartConfiguration']=authoredParts;entries['Content/LayoutConfiguration']=authoredLayout;entries['Content/ScoreViews/main']=sentinel;
+      entries['Content/PartConfiguration']=parts;entries['Content/LayoutConfiguration']=authoredLayout;entries['Content/ScoreViews/main']=sentinel;
       return loadInterchangeScore(zipSync(entries),settings);
     }
     const exported=(score:model.Score)=>unzipSync(exportGpInterchange(score,settings));
@@ -432,6 +482,23 @@ describe('GP 7/8 export loss list',()=>{
       expect(gpLosses(selectScore(source(),{tracks:[0,1,2],range:null}))).toEqual([]);
       // A range of bars does not change which tracks the views describe.
       expect(Array.from(exported(selectScore(source(),{tracks:[0,1,2],range:{first:0,last:0}}))['Content/PartConfiguration'])).toEqual(Array.from(authoredParts));
+    });
+    it('applies edited staff notation flags while preserving the other native view settings',()=>{
+      const parts=authoredParts.slice();
+      parts[23]=46; // Track two's single-track view also shows numbered notation and has an unknown flag.
+      const score=source(parts),staff=score.tracks[1].staves[0];
+      applyStructureEdit(score,{type:'setStaffSettings',track:1,staff:0,settings:{
+        tuning:staff.tuning,capo:staff.capo,clef:staff.bars[0].clef,transposition:staff.transpositionPitch,
+        displayTransposition:staff.displayTranspositionPitch,showTab:false,showNotation:true,showSlash:true,
+      }},0);
+      const selected=selectScore(score,{tracks:[0,1,2],range:null}),out=exported(selected);
+      const updated=parts.slice();updated[10]=5;updated[23]=45;
+      expect(out['Content/PartConfiguration']).toEqual(updated);
+      expect(out['Content/LayoutConfiguration']).toEqual(authoredLayout);
+      expect(Array.from(out['Content/ScoreViews/main'])).toEqual(Array.from(sentinel));
+      const reopened=loadInterchangeScore(zipSync(out),settings).tracks[1].staves[0];
+      expect([reopened.showTablature,reopened.showStandardNotation,reopened.showSlash,reopened.showNumbered])
+        .toEqual([false,true,true,false]);
     });
     it('does not carry views that describe three tracks into a file of one',()=>{
       const subset=selectScore(source(),{tracks:[1],range:null}),out=exported(subset);

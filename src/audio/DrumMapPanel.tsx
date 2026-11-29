@@ -33,13 +33,12 @@ export interface DrumMapPanelProps {
   track?: model.Track;
   trackIndex?: number;
   busy?: boolean;
-  onEdit: (edit: EditCommand) => void | Promise<void>;
+  onEdit: (edit: EditCommand) => void | boolean | Promise<void | boolean>;
 }
 
 /**
  * The drum map of one drum track: which key each standard drum sound is sent as to the track's plug-in instrument and its MIDI output.
- * It shows the layout and what the track changes from it, and edits the changes row by row. Every change is one `setTrackMix` that
- * carries the mix as it was with only `drumMap` different, so nothing else in the mix moves.
+ * It shows the layout and the track's overrides. A layout change can also rewrite the score's drum notes in the same edit.
  */
 export function DrumMapPanel({ trackId, mix, used, track, trackIndex, busy = false, onEdit }: DrumMapPanelProps): React.JSX.Element {
   const { t } = useI18n();
@@ -49,7 +48,7 @@ export function DrumMapPanel({ trackId, mix, used, track, trackIndex, busy = fal
   const [error, setError] = useState('');
   /** Why the last import or export did not happen, in words; empty while there is nothing to say. A cancelled dialog is not a reason. */
   const [fileError, setFileError] = useState('');
-  const transferring = useRef(false), commitNow = useRef<(next: DrumMapRef | undefined) => Promise<boolean> | false>(() => false);
+  const transferring = useRef(false), commitNow = useRef<(next: DrumMapRef | undefined, changeLayout: boolean) => Promise<boolean>>(async () => false);
   /** The layout whose choice cleared changed keys, so the status can say Undo brings them back for as long as that layout is the one shown. */
   const [cleared, setCleared] = useState<string | null>(null);
   const map = mix?.drumMap, presetId = map?.preset ?? 'gm';
@@ -81,13 +80,22 @@ export function DrumMapPanel({ trackId, mix, used, track, trackIndex, busy = fal
     : unverified ? t('drum_map.status_unverified')
     : preset.checked ? t('drum_map.status_checked', { source, date: typeof preset.checked === 'string' ? preset.checked : preset.checked.date }).trim() : source;
 
-  /** Stores `next` as the track's map as one edit; the current map, or a refusal while busy, records nothing. */
-  const commit = (next: DrumMapRef | undefined): Promise<boolean> | false => {
+  const commit = async (next: DrumMapRef | undefined, changeLayout = false): Promise<boolean> => {
     const current = mix ?? defaultMix(), nextMix = withDrumMap(current, next);
     if (busy || nextMix === current) return false;
     setError('');
     setFileError('');
-    return Promise.resolve(onEdit({ type: 'setTrackMix', trackId, mix: nextMix })).then(() => true, reason => { setError(message(reason)); return false; });
+    let command: EditCommand = { type: 'setTrackMix', trackId, mix: nextMix };
+    if (changeLayout && updateNotes && track && trackIndex !== undefined) {
+      const entries = [...presetRemapForTrack(collectTrackDrumSounds(track), next, map)].sort((a, b) => a[0] - b[0]);
+      if (entries.length) command = { type: 'remapPercussion', track: trackIndex, map: entries, drumMap: nextMix.drumMap ?? null };
+    }
+    try {
+      return await onEdit(command) !== false;
+    } catch (reason) {
+      setError(message(reason));
+      return false;
+    }
   };
   commitNow.current = commit;
   /** One import or export at a time. Whatever the dialog gave is applied to the track as it is when the dialog closes, not as it was when it opened. */
@@ -100,23 +108,9 @@ export function DrumMapPanel({ trackId, mix, used, track, trackIndex, busy = fal
       setFileError(t(failed, { error: t(key, { detail }) }));
     }).finally(() => { transferring.current = false; });
   };
-  const applyLayoutChange = async (nextMap: DrumMapRef | undefined): Promise<boolean> => {
-    const previousMap = map;
-    const landed = await Promise.resolve(commitNow.current(nextMap));
-    if (landed && updateNotes && track && trackIndex !== undefined) {
-      const sounds = collectTrackDrumSounds(track);
-      const entries = [...presetRemapForTrack(sounds, nextMap, previousMap).entries()].sort((a, b) => a[0] - b[0]);
-      if (entries.length > 0) {
-        await Promise.resolve(onEdit({ type: 'remapPercussion', track: trackIndex, map: entries })).catch(reason => {
-          setError(message(reason));
-        });
-      }
-    }
-    return landed;
-  };
   const importFile = () => transfer('drum_map.import_failed', async () => {
     const imported = await drumMapFiles.import();
-    if (imported) await applyLayoutChange(mapFromImport(imported));
+    if (imported) await commitNow.current(mapFromImport(imported), true);
   });
   const exportFile = () => transfer('drum_map.export_failed', async () => {
     await drumMapFiles.export(map, exportedName(presetId, preset?.name));
@@ -165,7 +159,7 @@ export function DrumMapPanel({ trackId, mix, used, track, trackIndex, busy = fal
         const chosen = event.target.value;
         if (busy || chosen === presetId) return;
         const lost = count > 0;
-        void applyLayoutChange({ preset: chosen }).then(landed => { if (landed) setCleared(lost ? chosen : null); });
+        void commit({ preset: chosen }, true).then(landed => { if (landed) setCleared(lost ? chosen : null); });
       }}>
         <option value="gm">{label('gm')}</option>
         {presets.some(entry => entry.id !== 'gm') && <optgroup label={t('drum_map.presets_group')}>{presets.filter(entry => entry.id !== 'gm').map(entry => <option key={entry.id} value={entry.id}>{label(entry.id)}</option>)}</optgroup>}

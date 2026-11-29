@@ -94,6 +94,24 @@ pub struct AudioLoop {
 
 type Frames = [[f32; 2]; BLOCK_FRAMES];
 
+/// Some sampled instruments need to process before they can sound the first note. Do this on the
+/// helper's audio thread before accepting score blocks, with the transport stopped and no events.
+pub fn prime_instrument(processor: &mut dyn BlockProcessor, sample_rate: u32) {
+    let silence: Frames = [[0.0; 2]; BLOCK_FRAMES];
+    let mut discarded: Frames = [[0.0; 2]; BLOCK_FRAMES];
+    let context = BlockMeta {
+        tempo: 120.0,
+        sig_num: 4,
+        sig_den: 4,
+        ..BlockMeta::default()
+    };
+    let frames = (sample_rate as usize * 11).div_ceil(10);
+    for _ in 0..frames.div_ceil(BLOCK_FRAMES) {
+        // Even a processor that rejects a silent block has no notes to release here.
+        let _ = processor.process(&silence, &mut discarded, &context, &[]);
+    }
+}
+
 /// What the buffer of admitted events starts out as. Never read as an event.
 const NO_EVENT: MidiEvent = MidiEvent::AllNotesOff {
     offset: 0,
@@ -234,6 +252,42 @@ mod tests {
     use std::sync::{Condvar, Mutex, atomic::AtomicUsize};
     use std::time::Instant;
     use tabplayer_plugin_protocol::ring::{Block, EventWords, HostRing, OwnedRing};
+
+    #[test]
+    fn instrument_startup_processes_paused_silence_before_the_score() {
+        struct Observer(usize);
+        impl BlockProcessor for Observer {
+            fn reset(&mut self) {
+                panic!("Priming must not reset the instrument");
+            }
+
+            fn process(
+                &mut self,
+                input: &[[f32; 2]],
+                output: &mut [[f32; 2]],
+                context: &BlockMeta,
+                events: &[MidiEvent],
+            ) -> bool {
+                assert!(input.iter().all(|frame| *frame == [0.0; 2]));
+                assert!(events.is_empty());
+                assert_eq!(
+                    (
+                        context.flags,
+                        context.project_frame,
+                        context.project_quarters
+                    ),
+                    (0, 0, 0.0)
+                );
+                assert_eq!(output.len(), input.len());
+                self.0 += input.len();
+                false
+            }
+        }
+
+        let mut processor = Observer(0);
+        prime_instrument(&mut processor, 48_000);
+        assert!((52_800..52_800 + BLOCK_FRAMES).contains(&processor.0));
+    }
 
     /// What the fake processor saw, in order.
     #[derive(Clone, Debug, PartialEq)]

@@ -476,6 +476,7 @@ fn peak(x: &[f64], nominal: f64) -> f64 {
 /// every 10 ms (largest over smallest, dB, worst tone), the worst tone's mean level error (dB), and the share of the
 /// energy off the tones over 0.5 s (dB, lower is purer).
 struct Steady {
+    pitch_error_hz: f64,
     swing_db: f64,
     level_db: f64,
     off_tone_db: f64,
@@ -517,6 +518,11 @@ fn steady(speed: f64, shift: i8, set: &[(f64, f64)]) -> Steady {
         }
     }
     Steady {
+        pitch_error_hz: freqs
+            .iter()
+            .zip(set)
+            .map(|(actual, (nominal, _))| (actual - nominal * pitch).abs())
+            .fold(0.0, f64::max),
         swing_db: swing,
         level_db: level,
         off_tone_db: db(residual),
@@ -1044,6 +1050,7 @@ fn cost_of_a_second_of_audio() {
         (RATE, 0.6, 0),
         (RATE, 0.75, 0),
         (RATE, 0.9, 0),
+        (RATE, 1.5, 0),
         (RATE, 0.5, 12),
         (RATE, 1.0, -12),
         (RATE, 3.0, 12),
@@ -1176,8 +1183,19 @@ fn sustained_low_tones_keep_their_pitch_level_and_steadiness() {
         (2.5, 1.0, -20.0),
     ];
     for ((name, set), (swing, level, off)) in low_sets().into_iter().zip(limits) {
-        for &speed in &SPEEDS {
+        for speed in SPEEDS.into_iter().chain([1.5]) {
             let q = steady(speed, 0, &set);
+            if set.len() == 1 && [0.5, 0.75, 1.5].contains(&speed) {
+                assert!(
+                    q.pitch_error_hz < 0.1,
+                    "{name} at {speed}: pitch error {:.3} Hz",
+                    q.pitch_error_hz
+                );
+                eprintln!(
+                    "{name} at {speed}: pitch error {:.3} Hz, level {:+.2} dB, swing {:.2} dB",
+                    q.pitch_error_hz, q.level_db, q.swing_db
+                );
+            }
             assert!(
                 q.swing_db <= swing && q.level_db.abs() <= level && q.off_tone_db <= off,
                 "{name} at {speed}: swing {:.2} dB, level {:+.2} dB, off the tones {:.1} dB",
@@ -1477,23 +1495,21 @@ fn changing_the_speed_while_playing_makes_no_level_jump() {
 /// `speed_changes_near_attacks_never_click` (20 to 100%, across the share below which V waits for whole windows). The
 /// note's level at its own pitch in every 10 ms window (outside the 20 ms after an attack) against what it is exactly in
 /// the source at the score clock. Tones the grains splice coherently (from 94 Hz at 48 kHz) are handed over without a
-/// dip: no window more than 0.25 dB under (this branch: 0.11 dB), except where develop's grains are too (one window, 5 ms
-/// before an attack, the same in both). Below that the grains cannot keep the tone, and V and the grains carry it at
-/// phases that disagree, so the hand-over dips for a moment, and deeper than develop's grains do: the deepest window
-/// on this branch is -2.89 dB at 82.4 Hz and -6.45 dB at 55 Hz, against develop's -0.78 and -4.83 dB. The bounds on the
-/// deepest window are therefore this branch's own measured values, not develop's. Fewer windows are more than 3 dB
-/// under than develop's (82.4 Hz: none, develop none; 55 Hz: 8 of 507, develop 25); the count is bounded by this
-/// branch's own measured values (none, 10) and by develop's.
-/// The dips fall where V leaves ahead of an attack under 40% of the speed (it needs whole windows there, so it leaves
-/// up to 96 ms of source ahead, in the last note's tail) and where it comes back after one.
+/// dip except at the attack that also lowers the grain-only control. Below that, the two paths can disagree in phase.
+/// The separate two-tone control uses a longer fit to distinguish the two pitches. This catches changes that improve
+/// the single-tone handover while deepening the late bass dip when another sustained pitch is present.
 #[test]
 fn handing_the_low_band_over_and_back_keeps_the_level() {
-    // The deepest window allowed for each tone below the grains' reach, and how many windows more than 3 dB under: this
-    // branch's own measured values (the count also no more than develop's).
-    // 41.2 Hz (low E of a bass) does not meet the bound of 55 Hz: its entry is the measured value on this branch (deepest -19.25 dB,
-    // 26 windows under -3 dB), against develop's -13.09 dB and 110 windows. It pins what is measured; it is not a target.
     let below_reach = [(82.4, -3.25, 0usize), (55.0, -7.0, 10), (41.2, -19.3, 26)];
-    for hz in [110.0, 100.0, 82.4, 55.0, 41.2] {
+    for (hz, speed_frames, window, companion) in [
+        (110.0, 1_499, 480, None),
+        (100.0, 1_499, 480, None),
+        (82.4, 1_499, 480, None),
+        (55.0, 1_499, 480, None),
+        (41.2, 1_499, 480, None),
+        (41.2, 1_871, 1_920, Some(55.0)),
+    ] {
+        let frequencies: Vec<_> = std::iter::once(hz).chain(companion).collect();
         let envelope = |age: f64| {
             if age < 0.0 {
                 0.0
@@ -1507,7 +1523,8 @@ fn handing_the_low_band_over_and_back_keeps_the_level() {
                 let x: f64 = (0..17)
                     .map(|k| {
                         let age = t - k as f64 * 0.37;
-                        envelope(age) * (TAU * hz * age).sin()
+                        let extra = companion.map_or(0.0, |f| 0.8 * (TAU * f * age + 0.37).sin());
+                        envelope(age) * ((TAU * hz * age).sin() + extra)
                     })
                     .sum();
                 [x as f32; 2]
@@ -1535,27 +1552,38 @@ fn handing_the_low_band_over_and_back_keeps_the_level() {
             let mut out = Vec::new();
             for round in 0..90 {
                 let speed = [0.5, 0.3, 0.9, 0.35, 1.0, 0.45, 0.2, 0.75][round % 8];
-                for _ in 0..1_499 {
+                for _ in 0..speed_frames {
                     clock += speed / SR;
                     out.push((clock, f64::from(voice.next_frame(clock)[0])));
                 }
             }
             let x: Vec<f64> = out.iter().map(|v| v.1).collect();
             let mut windows = Vec::new();
-            for k in (0..x.len() - 480).step_by(240) {
-                let (c0, c1) = (out[k].0, out[k + 480].0);
+            let hop = window / 2;
+            for k in (0..x.len() - window).step_by(hop) {
+                let (c0, c1) = (out[k].0, out[k + window].0);
                 let last = (c0 / 0.37).floor() * 0.37;
                 if c0 - last < 0.02 || (c1 / 0.37).floor() * 0.37 > last {
                     continue;
                 }
-                let (c, _) = fit(&x[k..k + 480], &[hz]);
-                windows.push(20.0 * (c[0].0.hypot(c[0].1) / amplitude(out[k + 240].0)).log10());
+                let (c, _) = fit(&x[k..k + window], &frequencies);
+                windows.push(20.0 * (c[0].0.hypot(c[0].1) / amplitude(out[k + hop].0)).log10());
             }
             levels.push(windows);
         }
         let (mine, develop) = (&levels[0], &levels[1]);
         let deepest = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
         let under = |v: &[f64], l: f64| v.iter().filter(|&&w| w < l).count();
+        if let Some(companion) = companion {
+            eprintln!(
+                "{hz} + {companion} Hz: deepest {:+.2} dB, {} windows under -3 dB",
+                deepest(mine),
+                under(mine, -3.0)
+            );
+            // -7.20 dB on the current stretcher. The spectral guard trial deepened it to -17.12 dB.
+            assert!(deepest(mine) >= -8.5 && under(mine, -3.0) <= 9);
+            continue;
+        }
         eprintln!(
             "{hz} Hz: {} windows, deepest {:+.2} dB, {} under -3 dB (develop: {} windows, deepest {:+.2} dB, {} under -3 dB)",
             mine.len(),

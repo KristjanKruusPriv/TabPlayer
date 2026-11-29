@@ -1,6 +1,6 @@
 import type {BackingSettings} from '../edit-types';
 import type {BackingGridLine,BackingScoreSelection,BackingTimeline} from './backing-waveform-types';
-import {effectiveTempos,fermataEffectiveBpm} from './fermata';
+import {effectiveTempos,fermataEffectiveBpm,tempoSegmentMs,tempoSegmentTick} from './fermata';
 import {referenceSourceMs,referenceSyncTiming} from './reference-sync';
 
 type BackingMapSettings=Pick<BackingSettings,'offsetMs'|'anchors'|'referenceSync'>;
@@ -15,9 +15,10 @@ function tempoTimeline(timeline:BackingTimeline) {
   const invalid=()=>new Error('Invalid backing score timeline.');
   if(!nonnegative(timeline.durationTick)||timeline.tempos[0]?.tick!==0)throw invalid();
   let previousTick=-1;
-  for(const tempo of timeline.tempos){
+  for(const [index,tempo] of timeline.tempos.entries()){
     const rate=60/(tempo.bpm*960);
     if(!nonnegative(tempo.tick)||tempo.tick<=previousTick||tempo.tick>timeline.durationTick||!Number.isFinite(tempo.bpm)||tempo.bpm<=0||!Number.isFinite(rate)||rate<=0)throw invalid();
+    if(tempo.rampEndBpm!==undefined&&(!timeline.tempos[index+1]||!Number.isFinite(tempo.rampEndBpm)||tempo.rampEndBpm<=0||!Number.isFinite(60/(tempo.rampEndBpm*960))))throw invalid();
     previousTick=tempo.tick;
   }
   if(timeline.fermatas!==undefined){
@@ -34,21 +35,20 @@ function tempoTimeline(timeline:BackingTimeline) {
       priorEnd=fermata.endTick;
     }
   }
-  previousTick=-1;let previousSeconds=0,previousRate=0;
-  const segments=effectiveTempos(timeline.tempos,timeline.fermatas).map(tempo=>{
-    const rate=60/(tempo.bpm*960);
-    if(!Number.isFinite(rate)||rate<=0)throw invalid();
-    const seconds=previousTick<0?0:previousSeconds+(tempo.tick-previousTick)*previousRate;
-    if(!nonnegative(seconds))throw invalid();
-    previousTick=tempo.tick;previousSeconds=seconds;previousRate=rate;
-    return {tick:tempo.tick,seconds,rate};
+  const tempos=effectiveTempos(timeline.tempos,timeline.fermatas);
+  let elapsedMs=0;
+  const segments=tempos.map((tempo,index)=>{
+    if(!nonnegative(elapsedMs))throw invalid();
+    const positionMs=elapsedMs,next=tempos[index+1];
+    if(next)elapsedMs+=tempoSegmentMs(tempo,next,next.tick);
+    return {tempo,next,positionMs};
   });
   const tickToMs=(tick:number)=>{
     tick=Math.max(0,finite(tick));
     let low=0,high=segments.length;
-    while(low<high){const middle=(low+high)>>>1;if(segments[middle].tick<=tick)low=middle+1;else high=middle;}
+    while(low<high){const middle=(low+high)>>>1;if(segments[middle].tempo.tick<=tick)low=middle+1;else high=middle;}
     const segment=segments[Math.max(0,low-1)];
-    return finite((segment.seconds+(tick-segment.tick)*segment.rate)*1000);
+    return finite(segment.positionMs+tempoSegmentMs(segment.tempo,segment.next,tick));
   };
   let previousEnd=0;
   const counts=new Map<number,number>();
@@ -62,10 +62,10 @@ function tempoTimeline(timeline:BackingTimeline) {
     counts.set(bar,occurrence.occurrence+1);previousEnd=endTick;
   }
   const msToTick=(ms:number)=>{
-    const seconds=finite(ms)/1000;let low=0,high=segments.length;
-    while(low<high){const middle=(low+high)>>>1;if(segments[middle].seconds<=seconds)low=middle+1;else high=middle;}
+    finite(ms);let low=0,high=segments.length;
+    while(low<high){const middle=(low+high)>>>1;if(segments[middle].positionMs<=ms)low=middle+1;else high=middle;}
     const segment=segments[Math.max(0,low-1)];
-    return finite(segment.tick+(seconds-segment.seconds)/segment.rate);
+    return finite(tempoSegmentTick(segment.tempo,segment.next,ms-segment.positionMs));
   };
   return {tickToMs,msToTick};
 }

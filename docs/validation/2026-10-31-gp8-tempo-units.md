@@ -1,5 +1,13 @@
 # GP8 parity P12: tempo units (2026-10-31)
 
+## 28 November 2026 follow-up
+
+TabPlayer now engraves the written eighth, quarter, dotted quarter, half and dotted half tempo marks on screen and in PDF output. The engraving reads the stored unit and formats its BPM without changing the quarter-note tempo used for playback and export. The print regression verifies a dotted half at 42.125, and the font check confirms the half-note glyph in Bravura, Leland and Petaluma.
+
+The rebuilt Windows preview and portable Guitar Pro 8.0.0 build 18 both displayed quarter = 120, dotted quarter = 80 and half = 60 on the same three-measure fixture. TabPlayer's transport reached measure 2 at two seconds and showed 120 quarter notes per minute. The two WAV exports each contained 264,600 frames at 44.1 kHz (six seconds), with all 12 metronome peaks within 4 ms of the half-second grid. The Guitar Pro MIDI export for the same fixture used 600,000 µs per quarter in measure 2 and ended at 6.4 seconds. TabPlayer follows the score and the six-second audio timing.
+
+## Original implementation, 31 October 2026
+
 GP8 row P12 asks for tempo curves, tempo units and a global relative tonality. Beat-position linear and step quarter-note tempos already existed. This slice adds tempo units. The global relative tonality is not built (see Limits), so P12 stays partial.
 
 ## Behavior

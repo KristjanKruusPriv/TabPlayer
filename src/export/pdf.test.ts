@@ -8,10 +8,21 @@ import { prepareScoreTimers } from '../editor/timers';
 import { EFFECT_BAND_PADDING_BOTTOM } from '../engraving/effect-bands';
 import { music,noteAt } from '../editor/fixtures';
 import { defaultEngraving } from '../engraving/projection';
+import { buildTempo } from '../editor/tempo-unit';
 
 const layout = {paper:'A4' as const,orientation:'portrait' as const,marginMm:15,scale:1,profile:'ScoreTab' as const};
 const system=(height:number,id:string)=>({width:680,height,svg:`<svg xmlns="http://www.w3.org/2000/svg"><path id="${id}" d="M0 0L10 10"/></svg>`});
 describe('vector notation pagination',()=>{
+  it('prints a written dotted-half tempo with its note and dot',()=>{
+    const score=music();
+    score.masterBars[0].tempoAutomations=[buildTempo(false,0,42.125,5)];
+    const svg=renderPdfPages(score,{tracks:[0],range:null},layout).map(page=>page.svg).join('');
+    expect(svg).toContain('&#60579;');
+    expect(svg).toContain('&#60599;');
+    expect(svg).toContain(' = 42.125</text>');
+    expect(score.masterBars[0].tempoAutomations[0].value).toBe(126.375);
+  });
+
   it('preserves the mixed Unicode title with portable text fallback in both page paths',()=>{
     const score=music();score.title='Öölaul — 同じ楽譜 🎸 · A very long independently authored document title for horizontal score tab overflow';score.defaultSystemsLayout=1;
     score.tracks[0].staves[0].bars[0].voices[0].beats[0].text='同じ楽譜 🎸';

@@ -18,7 +18,8 @@ export interface DrumRemapDialogProps {
   mix?: ChannelMix;
   busy?: boolean;
   locked?: boolean;
-  onEdit: (command: EditCommand) => void | Promise<unknown>;
+  refusal?: string | null;
+  onEdit: (command: EditCommand) => unknown;
   onClose: () => void;
   onImportDrumMap?: () => ReturnType<typeof drumMapFiles.import>;
 }
@@ -33,6 +34,7 @@ export function DrumRemapDialog({
   mix,
   busy = false,
   locked = false,
+  refusal,
   onEdit,
   onClose,
   onImportDrumMap,
@@ -52,6 +54,7 @@ export function DrumRemapDialog({
   const [loadedMap, setLoadedMap] = useState<{ name: string; map: DrumMapRef | undefined } | null>(null);
   const [updateNotes, setUpdateNotes] = useState(false);
   const [mapError, setMapError] = useState('');
+  const [applyRefused, setApplyRefused] = useState(false);
   const loadingMap = useRef(false);
   const [overrides, setOverrides] = useState<Map<number, number | null>>(() => new Map());
 
@@ -101,6 +104,7 @@ export function DrumRemapDialog({
   const applyPresetSelection = (choice: string, fileMap?: DrumMapRef | undefined) => {
     setSourcePreset(choice);
     setMapError('');
+    setApplyRefused(false);
     recomputePresetOverrides(choice, updateNotes, fileMap);
   };
 
@@ -143,16 +147,26 @@ export function DrumRemapDialog({
   );
 
   const handleApply = async () => {
-    if (readOnly || (!mapChanged && mapEntries.length === 0)) return;
-    if (mapChanged && trackId) {
-      await Promise.resolve(onEdit({ type: 'setTrackMix', trackId, mix: nextMix }));
-    }
+    if (readOnly) return;
+    let command: EditCommand;
     if (mapEntries.length > 0) {
-      await Promise.resolve(onEdit({ type: 'remapPercussion', track: trackIndex, map: mapEntries }));
+      command = { type: 'remapPercussion', track: trackIndex, map: mapEntries, ...(mapChanged ? { drumMap: nextMix.drumMap ?? null } : {}) };
+    } else if (mapChanged && trackId) {
+      command = { type: 'setTrackMix', trackId, mix: nextMix };
+    } else {
+      return;
     }
-    onClose();
+    setMapError('');
+    setApplyRefused(false);
+    try {
+      if (await onEdit(command) === false) setApplyRefused(true);
+      else onClose();
+    } catch (reason) {
+      setMapError(reason instanceof Error ? reason.message : String(reason));
+    }
   };
 
+  const error = mapError || (applyRefused ? refusal : null);
   return createPortal(
     <Dialog
       title={t('drum_remap.title')}
@@ -239,7 +253,7 @@ export function DrumRemapDialog({
           <p className="muted drum-remap-toggle-hint">{t('drum_remap.update_notes_hint')}</p>
         </div>
 
-        {mapError && <p role="alert" className="drum-remap-error">{mapError}</p>}
+        {error && <p role="alert" className="drum-remap-error">{error}</p>}
 
         {sounds.length === 0 ? (
           <p className="muted drum-remap-empty">{t('drum_remap.empty')}</p>

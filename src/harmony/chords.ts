@@ -23,8 +23,8 @@ const spell=(value:SpelledPitchClass)=>'CDEFGAB'[value.step]+(value.alteration<0
 function fromPc(value:number):SpelledPitchClass {
   const step=natural.indexOf(value);return step>=0?{step,alteration:0}:{step:natural.indexOf(value-1),alteration:1};
 }
-export function chordTones(recipe:ChordRecipe):Array<{degree:ChordDegree;pitchClass:number}> {
-  const root=pitchClass(recipe.root);if(recipe.bass!==null)pitchClass(recipe.bass);
+export function chordDegrees(recipe:ChordRecipe):Array<{degree:ChordDegree;semitones:number;omitted:boolean}> {
+  pitchClass(recipe.root);if(recipe.bass!==null)pitchClass(recipe.bass);
   if(!formulaOrder.includes(recipe.formula)||!Array.isArray(recipe.alterations)||!Array.isArray(recipe.omissions))throw new Error('Invalid chord formula.');
   const tones=new Map(formulas[recipe.formula]),altered=new Set<ChordDegree>();
   for(const {degree,shift} of recipe.alterations){
@@ -32,9 +32,14 @@ export function chordTones(recipe:ChordRecipe):Array<{degree:ChordDegree;pitchCl
     altered.add(degree);tones.set(degree,degreeBase[degree]+shift);
   }
   const omitted=new Set<ChordDegree>();
-  for(const degree of recipe.omissions){if(omitted.has(degree)||!tones.has(degree))throw new Error('A chord omission must name a distinct present degree.');omitted.add(degree);tones.delete(degree);}
-  if(tones.size===0)throw new Error('A chord must retain at least one tone.');
-  const seen=new Set<number>();return [...tones].sort(([a],[b])=>a-b).flatMap(([degree,semitones])=>{
+  for(const degree of recipe.omissions){if(omitted.has(degree)||!tones.has(degree))throw new Error('A chord omission must name a distinct present degree.');omitted.add(degree);}
+  if(tones.size===omitted.size)throw new Error('A chord must retain at least one tone.');
+  return [...tones].sort(([a],[b])=>a-b).map(([degree,semitones])=>({degree,semitones,omitted:omitted.has(degree)}));
+}
+export function chordTones(recipe:ChordRecipe):Array<{degree:ChordDegree;pitchClass:number}> {
+  const degrees=chordDegrees(recipe),root=pitchClass(recipe.root),seen=new Set<number>();
+  return degrees.flatMap(({degree,semitones,omitted})=>{
+    if(omitted)return [];
     const value=pc(root+semitones);if(seen.has(value))return [];seen.add(value);return [{degree,pitchClass:value}];
   });
 }

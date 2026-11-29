@@ -10,5 +10,5 @@
     "fileAssociations": [
       { "ext": ["tabplayer"], "name": "TabPlayer.Project", "description": "TabPlayer project", "role": "Editor", "mimeType": "application/x-tabplayer" },
       { "ext": ["gp", "gpx", "gp5", "gp4", "gp3"], "name": "TabPlayer.GuitarProScore", "description": "Guitar Pro score", "role": "Editor" }
-    ], "resources": { "resources/audio/": "audio/", "resources/library/": "library/", "resources/cabinet-irs/": "cabinet-irs/" }, "windows": { "webviewInstallMode": { "type": "offlineInstaller" } }, "icon": ["icons/icon.png","icons/icon.ico","icons/icon.icns"] }
+    ], "resources": { "resources/audio/": "audio/", "resources/library/": "library/", "resources/cabinet-irs/": "cabinet-irs/", "../LICENSE": "LICENSE", "../THIRD_PARTY_NOTICES.md": "THIRD_PARTY_NOTICES.md" }, "windows": { "webviewInstallMode": { "type": "offlineInstaller" } }, "icon": ["icons/icon.png","icons/icon.ico","icons/icon.icns"] }
 }

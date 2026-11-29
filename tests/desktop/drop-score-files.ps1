@@ -72,14 +72,16 @@ public sealed class TabPlayerDropSource : ITabPlayerDropSource {
 }
 // The OLE drag loop only runs on mouse messages delivered to a window of the thread that called DoDragDrop. A window-less
 // helper gets none, so DoDragDrop never calls the source back. This small non-activating window is where the primary
-// button goes down, exactly as in a real drag; the owned app window keeps the foreground.
+// button goes down as in a real drag. The diagnostic app owns it so the source stays above it without taking focus.
 public sealed class TabPlayerSourceWindow : Form {
     public Action Pressed;
-    public TabPlayerSourceWindow() {
+    readonly IntPtr owner;
+    public TabPlayerSourceWindow(IntPtr target) {
+        owner=target;
         Text="TabPlayer drop source";FormBorderStyle=FormBorderStyle.None;StartPosition=FormStartPosition.Manual;ShowInTaskbar=false;TopMost=true;BackColor=Color.FromArgb(255,196,64);
     }
     protected override bool ShowWithoutActivation {get{return true;}}
-    protected override CreateParams CreateParams {get{CreateParams value=base.CreateParams;value.ExStyle|=0x08000000|0x00000080;return value;}}
+    protected override CreateParams CreateParams {get{CreateParams value=base.CreateParams;value.Parent=owner;value.ExStyle|=0x08000000|0x00000080;return value;}}
     protected override void OnMouseDown(MouseEventArgs e) {base.OnMouseDown(e);if(e.Button==MouseButtons.Left && Pressed!=null)Pressed();}
 }
 [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
@@ -316,7 +318,7 @@ public sealed class TabPlayerOwnedDrop : IDisposable {
             int initialized=OleInitialize(IntPtr.Zero);if(initialized<0)Marshal.ThrowExceptionForHR(initialized);ole=true;
             data=new DataObject();data.SetData(DataFormats.FileDrop,true,paths);
             Layout();
-            form=new TabPlayerSourceWindow();
+            form=new TabPlayerSourceWindow(window);
             form.Bounds=new Rectangle(SourceLeft,SourceTop,SourceSize,SourceSize);
             form.Pressed=BeginDrag;
             form.Shown+=delegate(object sender,EventArgs e){var thread=new Thread(Script);thread.IsBackground=true;thread.Start();};

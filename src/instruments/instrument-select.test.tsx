@@ -137,6 +137,53 @@ it('shows a short message instead of selectable keys when the keyboard panel is 
   expect(container.querySelector('g[data-key][role]')).toBeNull();
 });
 
+it('selects a lit drum in the score and cycles the same piece through written occurrences', () => {
+  const fixture=music([[[36,0],[91,0]],[[42,0]],[[38,0]]],false,true),onSelect=vi.fn();
+  const {container,rerender}=render(view(fixture,{onSelect}));
+  const snare=()=>container.querySelector<SVGGElement>('[data-drum="snare"]')!;
+  expect(snare()).toHaveAccessibleName('Select Snare in the score, bar 1, beat 1');
+  expect(container.querySelector('[data-drum="ride"]')).not.toHaveAttribute('role','button');
+  fireEvent.click(snare(),{detail:1});
+  expect(onSelect).toHaveBeenLastCalledWith(at(0),undefined,1,'pointer');
+  rerender(view(fixture,{onSelect,selected:{target:at(0),noteIndex:1}}));
+  snare().focus();fireEvent.keyDown(snare(),{key:'Enter'});
+  expect(onSelect).toHaveBeenLastCalledWith(at(2),undefined,0,'keyboard');
+  expect(snare()).toHaveFocus();
+  expect(container.querySelectorAll('[data-pick][tabindex="0"]')).toHaveLength(1);
+});
+
+it('selects the correct imported drum when two written pieces share an output pitch',()=>{
+  const {score}=music([[[38,0],[38,0],[38,0]]],false,true),track=score.tracks[0],head=model.MusicFontSymbol.NoteheadBlack;
+  track.percussionArticulations=[
+    new model.InstrumentArticulation('Snare',3,38,head,head,head),
+    new model.InstrumentArticulation('Cowbell High',-1,38,head,head,head),
+    new model.InstrumentArticulation('Custom texture',-2,12,head,head,head),
+  ];
+  track.staves[0].bars[0].voices[0].beats[0].notes.forEach((note,index)=>{note.percussionArticulation=index;});
+  const onSelect=vi.fn(),{container}=render(view({score,notes:buildPlaybackPlan(score,1).notes},{onSelect}));
+  const cowbell=container.querySelector<HTMLDivElement>('[data-percussion="cowbell-high"]')!;
+  expect(cowbell).toHaveAttribute('role','button');
+  expect(container.querySelector('.instrument-playing')).toHaveTextContent('Cowbell high');
+  fireEvent.click(cowbell,{detail:1});
+  expect(onSelect).toHaveBeenLastCalledWith(at(0),undefined,1,'pointer');
+  cowbell.focus();fireEvent.keyDown(cowbell,{key:'ArrowRight'});
+  const auxiliary=container.querySelector('[data-percussion-key="12"]')!;
+  expect(auxiliary).toHaveFocus();
+  fireEvent.keyDown(auxiliary,{key:'Home'});
+  expect(container.querySelector('[data-drum="snare"]')).toHaveFocus();
+});
+
+it('cycles occurrences by written time across drum voices with different rhythms',()=>{
+  const {score}=music([[],[],[[38,0]],[]],false,true),bar=score.tracks[0].staves[0].bars[0];
+  const later=new model.Voice(),rest=new model.Beat(),snare=new model.Beat(),note=new model.Note();
+  rest.duration=model.Duration.Half;rest.dots=1;snare.duration=model.Duration.Quarter;note.percussionArticulation=38;
+  snare.addNote(note);later.addBeat(rest);later.addBeat(snare);bar.addVoice(later);score.finish(new Settings());
+  const onSelect=vi.fn();
+  render(view({score,notes:buildPlaybackPlan(score,1).notes},{onSelect}));
+  fireEvent.click(screen.getByRole('button',{name:/^Select Snare/}),{detail:1});
+  expect(onSelect).toHaveBeenLastCalledWith(at(2),undefined,0,'pointer');
+});
+
 it('keeps accessible names unique when the visible names drop the octave', () => {
   writeInstrumentViewPreferences({ noteNames: 'letter' });
   const fixture = music([[[1, 12], [5, 5]]]), { container } = render(view(fixture, { onSelect: () => {} }));

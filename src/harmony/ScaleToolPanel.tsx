@@ -12,7 +12,7 @@ import { busyGuard,busyRegion } from '../ui/useBusyGuard';
 
 const roots=['C','C# / Db','D','D# / Eb','E','F','F# / Gb','G','G# / Ab','A','A# / Bb','B'];
 const tagOptions=[{value:'',label:'All tags'},...[...new Set(scalePatterns.flatMap(value=>value.tags))].map(value=>({value,label:value}))];
-export function ScaleToolPanel({score,staff:currentStaff,selection,busy,onClose,target,beat,onEdit,onNote,onAudition,auditionUnavailable=false}:ScaleToolPanelProps) {
+export function ScaleToolPanel({score,staff:currentStaff,selection,busy,onClose,target,beat,onEdit,onNote,onAudition,onShowOverlay,auditionUnavailable=false}:ScaleToolPanelProps) {
   const { t }=useI18n();
   const [root,setRoot]=useState(0),[pattern,setPattern]=useState('major'),[search,setSearch]=useState(''),[tag,setTag]=useState(''),[custom,setCustom]=useState('0, 2, 4, 5, 7, 9, 11');
   const filtered=scalePatterns.filter(value=>(!tag||value.tags.includes(tag))&&`${value.name} ${value.tags.join(' ')}`.toLowerCase().includes(search.trim().toLowerCase())),active=pattern==='custom'?null:filtered.find(value=>value.id===pattern)??filtered[0];
@@ -41,7 +41,13 @@ export function ScaleToolPanel({score,staff:currentStaff,selection,busy,onClose,
     const written=pitch+staff.transpositionPitch,held=holdsKey(pitch),note=harmonyPitchName(pitch);
     return {...press(held,()=>{if(held){setResult(t('scales.overlay_result_held',{note}));return;}onNote!({type:'addPitchedNote',target,pitch:written},{note:{pitch:written}});setResult(t('scales.overlay_result_put',{note}));}),'aria-label':t('scales.overlay_put_key',{note})};
   };
-  return <Dialog title="Scale browser" onClose={onClose} className="scale-dialog" actions={<button type="button" className="tp-button" onClick={onClose}>Close scales</button>}>{busy&&<p role="status" className="muted">Wait for the current operation to finish.</p>}{result&&<p role="status" className="muted">{result}</p>}<fieldset {...busyRegion(busy)}>
+  const showOverlay=onShowOverlay&&staff&&!staff.isPercussion?()=>onShowOverlay({
+    label:`${roots[root].split(' / ')[0]} ${active?.name??t('scales.custom_scale')}`,root,pitchClasses:classes,
+  }):null;
+  return <Dialog title="Scale browser" onClose={onClose} className="scale-dialog" actions={<>
+    {showOverlay&&<button type="button" {...busyGuard({busy,unavailable:!pitches.length,onClick:showOverlay,className:'tp-button'})}>{t('scales.show_on_instrument')}</button>}
+    <button type="button" className="tp-button" onClick={onClose}>Close scales</button>
+  </>}>{busy&&<p role="status" className="muted">Wait for the current operation to finish.</p>}{result&&<p role="status" className="muted">{result}</p>}<fieldset {...busyRegion(busy)}>
     <label>Scale root<select data-autofocus={!busy||undefined} value={root} onChange={e=>setRoot(Number(e.target.value))}>{roots.map((name,index)=><option key={name} value={index}>{name}</option>)}</select></label>
     <label>Search scales<input value={search} onChange={e=>setSearch(e.target.value)}/></label>
     <label>Scale tag<select value={tag} onChange={e=>setTag(e.target.value)}>{tagOptions.map(option=><option key={option.value} value={option.value}>{option.label}</option>)}</select></label>

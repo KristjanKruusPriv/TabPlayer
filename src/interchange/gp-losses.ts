@@ -1,7 +1,11 @@
 import { model } from '@coderline/alphatab';
 import { planCurves,wherever } from './curves';
-import { harmonyCarrierRefusal,sourceViewsRebuilt } from './gp';
+import { harmonyCarrierRefusal,sourceGpAuthoredWidthsUnsupported,sourceViewsRebuilt } from './gp';
 import { planTimeSignatureExport } from '../editor/time-signature-source';
+import { getScaleDiagram } from '../harmony/scale-diagram';
+import { gpScaleDiagramPosition } from './scale-diagram';
+import { hasPartialCapo } from './partial-capo';
+import { planGpBarlines } from './gp-barlines';
 
 /** alphaTab's GPIF reader looks at most this many bars back for the origin of a tie (`Note._maxOffsetForSameLineSearch`); gp-link-reach.test.ts pins it. The destination's search itself is pinned in gp-link-search.test.ts. */
 const maxTieReach=3;
@@ -64,14 +68,12 @@ function readerHammerDestination(note:model.Note):model.Note|null {
 const restorableLength=(value:number)=>Number.isFinite(value)&&value>0&&value<=16;
 
 /**
- * Everything a Guitar Pro 7/8 export of this score cannot keep: the curve losses `planCurves` finds, then what the writer
- * leaves to the private TabPlayer property or changes on the way. Every export path asks this one function, so the
- * warning and the writer agree. One pass over the score; a line is aggregated per kind, with the first position.
- * What is established is alphaTab's reader and the fields the file holds; nothing here tests Guitar Pro itself.
+ * Report writer and reader losses, including compatibility differences measured with Guitar Pro 8.0.0 build 18.
+ * Every export path asks this function. A line is aggregated per kind, with the first position when available.
  */
 export function gpLosses(score:model.Score):string[] {
   const plan=planCurves(score);
-  let ties:Tally|undefined,hammers:Tally|undefined,slides:Tally|undefined,slurs:Tally|undefined,long:Tally|undefined,styled:Tally|undefined,lengths:Tally|undefined,badLengths:Tally|undefined,hidden:Tally|undefined,carriers:Tally|undefined;
+  let ties:Tally|undefined,hammers:Tally|undefined,slides:Tally|undefined,slurs:Tally|undefined,long:Tally|undefined,styled:Tally|undefined,lengths:Tally|undefined,badLengths:Tally|undefined,hidden:Tally|undefined,carriers:Tally|undefined,scales:Tally|undefined;
   for(const track of score.tracks)for(const staff of track.staves)for(const bar of staff.bars)for(const voice of bar.voices){
     if(voice.isEmpty){
       // `prepareHarmonyGpCarriers`: an empty voice whose beat only carries a chord diagram is written as a real quarter rest.
@@ -81,6 +83,7 @@ export function gpLosses(score:model.Score):string[] {
     // The writer (`writeGpifCurves`) skips an empty voice and visits every note of any other, so this does the same.
     for(const beat of voice.beats){
       const where=()=>wherever(beat);
+      if(getScaleDiagram(beat)&&gpScaleDiagramPosition(beat)===undefined)scales=tally(scales,where);
       if(plan.carriedBeats.has(beat)&&beat.hasWhammyBar){
         if((beat.whammyBarPoints?.length??0)>4)long=tally(long,where);
         if(beat.whammyStyle!==model.BendStyle.Default)styled=tally(styled,where);
@@ -101,6 +104,10 @@ export function gpLosses(score:model.Score):string[] {
   }
   // One choice for the whole score is written; `planTimeSignatureExport` is what the stylesheet writer uses too.
   const time=planTimeSignatureExport(score),barOf=(index:number)=>`bar ${(((score.tracks[0]?.staves[0]?.bars[index]) as {sourceIndex?:number}|undefined)?.sourceIndex??index)+1}`;
+  const {omitted}=planGpBarlines(score);
+  const firstBarline=omitted[0],track=firstBarline?.staff.track;
+  const barlines=firstBarline&&track?{count:omitted.length,
+    first:`track ${((track as {sourceIndex?:number}).sourceIndex??track.index)+1}, bar ${((firstBarline as {sourceIndex?:number}).sourceIndex??firstBarline.index)+1}`}:undefined;
   const differing=time.differing.length?{count:time.differing.length,first:barOf(time.differing[0])}:undefined,inherited=time.inherited.length?{count:time.inherited.length,first:barOf(time.inherited[0])}:undefined;
   // The differing bars all chose the opposite of what the file ends up showing.
   const showsSymbol=time.differing.length>0&&score.masterBars[time.differing[0]]?.timeSignatureCommon===false;
@@ -108,6 +115,9 @@ export function gpLosses(score:model.Score):string[] {
   if(carriers&&harmonyCarrierRefusal(score))carriers=undefined;
   // The aggregates come first: a dialog shows five lines and a batch report three, and a long per-item list must not push them all under "and N more".
   return [
+    ...hasPartialCapo(score)?['Guitar Pro 8.0.0 build 18 may change partial capo string positions and sounding pitches']:[],
+    ...sourceGpAuthoredWidthsUnsupported(score)?['custom bar widths are omitted from this Guitar Pro layout']:[],
+    ...line(barlines,'barline style is omitted','barline styles are omitted'),
     ...line(ties,'tie will not be linked to the same notes when this file is opened again','ties will not be linked to the same notes when this file is opened again'),
     ...line(hammers,'hammer-on or pull-off will not be linked to the same notes when this file is opened again','hammer-ons or pull-offs will not be linked to the same notes when this file is opened again'),
     ...line(slides,'slide will not be linked to the same notes when this file is opened again','slides will not be linked to the same notes when this file is opened again'),
@@ -117,6 +127,7 @@ export function gpLosses(score:model.Score):string[] {
     ...line(lengths,'note has a sounding length that is written only for TabPlayer','notes have a sounding length that is written only for TabPlayer'),
     ...line(badLengths,'note has a sounding length outside 0 to 16 that will not be read back','notes have a sounding length outside 0 to 16 that will not be read back'),
     ...line(hidden,'hidden note is written as hidden only for TabPlayer','hidden notes are written as hidden only for TabPlayer'),
+    ...line(scales,'scale diagram is written only for TabPlayer','scale diagrams are written only for TabPlayer'),
     ...line(carriers,'empty beat that only carries a chord diagram is written as a quarter rest','empty beats that only carry a chord diagram are written as quarter rests'),
     ...differing?line(differing,'bar set to '+(showsSymbol?'numbers will show the common/cut symbol':'the common/cut symbol will show numbers')+', because the Guitar Pro file holds one choice for the whole score','bars set to '+(showsSymbol?'numbers will show the common/cut symbol':'the common/cut symbol will show numbers')+', because the Guitar Pro file holds one choice for the whole score'):[],
     ...line(inherited,'bar with no common/cut choice of its own now follows the whole-score choice of '+(time.value?'the common/cut symbol':'numbers'),'bars with no common/cut choice of their own now follow the whole-score choice of '+(time.value?'the common/cut symbol':'numbers')),

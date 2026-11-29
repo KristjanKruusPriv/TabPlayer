@@ -168,18 +168,22 @@ fn rejects_forged_tempo_even_when_integrated_pin_times_agree() {
         PlanTempo {
             tick: 0.0,
             bpm: 120.0,
+            ramp_end_bpm: None,
         },
         PlanTempo {
             tick: 120.0,
             bpm: 240.0,
+            ramp_end_bpm: None,
         },
         PlanTempo {
             tick: 2040.0,
             bpm: 80.0,
+            ramp_end_bpm: None,
         },
         PlanTempo {
             tick: 3960.0,
             bpm: 120.0,
+            ramp_end_bpm: None,
         },
     ];
     plan.validate().unwrap();

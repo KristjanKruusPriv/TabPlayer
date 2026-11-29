@@ -194,6 +194,33 @@ it('maps separate public range blocks and resizes a handle across page boundarie
 });
 const loopOf=(...bars:number[])=>({first:bars[0],last:bars[bars.length-1],bars:bars.map(bar=>({bar,from:0,to:3840,length:3840}))});
 const rangeOver=(first:number,last:number)=>({kind:'range' as const,range:{start:{bar:first,tick:0},end:{bar:last,tick:960},lanes:[{track:0,staff:0,voice:0}]}});
+it.each(['parchment','verticalPage'] as const)('drags an end handle twice within the same beat in %s',layout=>{
+ const {props,tree,rerender}=setup(layout,137.5),onEditorSelection=vi.fn();
+ rerender(tree({...props,editorSelection:rangeOver(1,1)} as never));
+ const whole=screen.getByLabelText('Selected note 1'),left=parseFloat(whole.style.left),width=parseFloat(whole.style.width),y=parseFloat(whole.style.top)+8;
+ const selected=rangeOver(0,1);selected.range.start.tick=480;
+ rerender(tree({...props,editorSelection:selected,onEditorSelection,selectionGrid:()=>240} as never));
+ fireEvent.mouseDown(screen.getByRole('button',{name:'Resize selection end'}),{button:0});
+ for(const tick of [480,240,960]){
+   fireEvent.mouseMove(document,{clientX:left+width*Math.min(.98,tick/960),clientY:y});
+   expect(onEditorSelection).toHaveBeenLastCalledWith({kind:'range',range:{...selected.range,end:{bar:1,tick}}});
+ }
+ fireEvent.mouseUp(document);
+});
+it.each(['verticalPage','horizontalPage','grid'] as const)('maps a selection inside one beat to the visible %s page',layout=>{
+ const {props,tree,rerender}=setup(layout,137.5);
+ const range=rangeOver(1,1);
+ rerender(tree({...props,editorSelection:range} as never));
+ const whole=screen.getByLabelText('Selected note 1'),left=parseFloat(whole.style.left),width=parseFloat(whole.style.width);
+ rerender(tree({...props,editorSelection:{...range,range:{...range.range,start:{bar:1,tick:240},end:{bar:1,tick:720}}}} as never));
+ const start=screen.getByRole('button',{name:'Resize selection start'}),end=screen.getByRole('button',{name:'Resize selection end'});
+ expect(parseFloat(start.style.left)+6).toBeCloseTo(left+width*0.25);
+ expect(parseFloat(end.style.left)+6).toBeCloseTo(left+width*0.75);
+ const band=document.querySelector<HTMLElement>('.score-range-block')!;
+ expect(parseFloat(band.style.left)).toBeCloseTo(left+width*0.25);
+ expect(parseFloat(band.style.width)).toBeCloseTo(width*0.5);
+ expect(screen.queryByLabelText('Selected note 1')).toBeNull();
+});
 it.each(['parchment','verticalScreen','horizontalScreen','verticalPage'] as const)('shades a selection over several systems as one band per system in %s, as every layout does',layout=>{
  const {props,tree,rerender}=setup(layout);rerender(tree({...props,editorSelection:rangeOver(0,2),onEditorSelection:vi.fn()} as never));
  const bands=[...document.querySelectorAll<HTMLElement>('.score-range-block')];

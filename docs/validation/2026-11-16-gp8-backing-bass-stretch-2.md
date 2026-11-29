@@ -580,6 +580,71 @@ A fresh-context, read-only reviewer was briefed to break the change.
    value, and bound the deepest single position in the new test. Both are in ba59e20, which the same reviewer
    approved.
 
+## 28 November 2026 follow-up
+
+The release-profile steady-tone check now includes 150% and checks pitch directly at the three speeds required by THE-212. Isolated 41.2 Hz and 82.4 Hz tones at 50%, 75% and 150% stayed within 0.1 Hz of nominal pitch. Their measured steady level and swing differed by less than 0.01 dB at all three speeds. The simultaneous low-tone cases also passed at 150%. The backing bass, clock alignment and real-time suites passed 33 tests, with three optional probes excluded from that run.
+
+A separate release-profile timing probe at 48 kHz measured the isolated backing voice on 128-frame blocks after a seek. At 50%, 75% and 150%, the worst measured blocks took 0.468, 0.854 and 1.283 ms respectively, against 2.667 ms of audio per block. This measures the backing voice alone. The allocation check passed across the existing rates, seek, wrap, key shift and speed cases.
+
+The low-E handover issue reproduced. At 41.2 Hz the deepest 10 ms window was 19.25 dB below the reference, versus 13.09 dB with the prior grain-only path. The current path had 26 windows more than 3 dB below the reference, versus 110 on the prior path. This transient dip remains open.
+
+The listening set in `.analysis/bass-stretch-clips/instrument-check-20261128` uses one eight-second bass, guitar and drum passage from the bundled Sonivox bank. It includes the 100% source and matched prior/current renders at 50%, 75% and 150%. All files are 48 kHz stereo, use one shared gain and have no clipped samples. The owner listening check remains open.
+
+### Output-rate and release timing recheck
+
+The three release suites passed again with 33 tests. A separate release probe played a 48 kHz source at 44.1 and 96 kHz output, with isolated 41.2 Hz and 82.4 Hz tones at 50%, 75% and 150%. Two one-second windows after settling measured the level and phase advance at the target pitch. Across all 12 conditions, pitch error was below 0.0001 Hz at the probe's precision and the largest level change was 0.023 dB. This covers isolated steady low E at these output rates. The broadband, stereo and attack scorecard above remains a 48 kHz comparison.
+
+The isolated backing voice was timed again at 48 kHz with no pitch shift. A 128-frame block represents 2.667 ms of audio.
+
+| Practice speed | Worst block after seek | Worst block later |
+| --- | ---: | ---: |
+| 50% | 0.498 ms | 0.699 ms |
+| 75% | 0.720 ms | 0.521 ms |
+| 150% | 0.842 ms | 0.386 ms |
+
+The timings exclude the rest of the audio callback and the output device. The source and receipts are `cross-rate-probe-20261128.rs`, `cross-rate-20261128.log` and `release-cost-recheck-20261128.log` in the ignored `.analysis/bass-stretch-clips` folder.
+
+### Full output callback with score and backing
+
+The Windows release probe called `OutputCallback::render` with 128-frame stereo buffers at 48 kHz. Each speed played one second with a guitar chord, bass, drums, a metronome and a backing track with repeated 41.2 and 82.4 Hz tones. Control renders verified that both the synthesized score and the backing reached the output. The test checks the requested speed, all 48,000 rendered frames and the 2.667 ms deadline for each callback.
+
+| Practice speed | Callbacks | 99th percentile | Worst |
+| --- | ---: | ---: | ---: |
+| 50% | 375 | 0.107 ms | 0.229 ms |
+| 75% | 375 | 0.144 ms | 0.227 ms |
+| 150% | 375 | 0.163 ms | 0.256 ms |
+
+The probe runs the native callback in-process with the built-in General MIDI soundfont. It excludes the hardware driver and hosted plug-ins. Run it alone with `cargo test --release --manifest-path src-tauri/Cargo.toml --locked --lib backing_and_score_fit_the_output_callback_deadline -- --ignored --nocapture --test-threads=1`.
+
+The deepest 41.2 Hz dip spans source time 0.293–0.296 seconds, across a change from 50% to 30% and before the next attack at 0.370 seconds. A gradual analysis-window threshold, a 40 ms delay before switching to whole windows, and a smoothstep crossfade moved the 82.4 Hz control's deepest dip from −2.89 dB to −6.68, −6.85 and −3.40 dB respectively. Those experiments were discarded. The 41.2 Hz transient and the owner listening check remain open.
+
+### Handover alternatives and listening comparison
+
+The release test reproduced the deepest 10 ms windows on the unchanged stretcher. An isolated probe using the same grain and vocoder implementation reproduced those numbers. The probe used a unity clock map and no filter. Each candidate changed one part of the handover.
+
+| Handover variant | 41.2 Hz | 55 Hz | 82.4 Hz |
+| --- | ---: | ---: | ---: |
+| Current | −19.25 dB | −6.45 dB | −2.89 dB |
+| Allow a shorter analysis window before the next attack | −12.50 dB | −9.49 dB | −5.76 dB |
+| Compensate estimated crossfade energy, with gain capped at 1.3× | −20.66 dB | −4.50 dB | −2.08 dB |
+| Align the outgoing vocoder analysis frame to the grains | −17.35 dB | −8.38 dB | −3.89 dB |
+
+The first candidate reduced the 41.2 Hz count below −3 dB from 26 to 9, while deepening the 55 Hz and 82.4 Hz dips. Gain compensation improved the two higher tones but deepened the bass dip. None of the candidates entered playback code. The probe is `handover-probe.py` in the ignored `.analysis/bass-stretch-clips` folder.
+
+The release renderer produced two matched WAV pairs in `.analysis/bass-stretch-clips/handover-listening-20261128`. `bass-and-band` uses the synthesized bass, guitar and drum backing and slows from 50% to 30% at 0.85 seconds, then returns to 50% at 1.60 seconds. `bass-tone` runs the 41.2 Hz handover test's faster series of changes. Both pairs use the same gain within the pair and 48 kHz stereo. `current` uses the vocoder and `prior` uses the grain-only control. Listening remains open.
+
+### Speed threshold and two-tone regression check
+
+The deepest 41.2 Hz dip began as the speed fell from 50% to 30%, about 76 ms before the next source attack. Crossing 40% switched to the whole-window guard. The vocoder faded out in the next grain even though the grain lay in the existing note's tail. Over that grain the low-band signals had similar RMS levels (0.087 from the vocoder and 0.085 from the grains), with correlation −0.775.
+
+Interpolating the guard from 40% to 25% improved the original single-tone checks. A wider sweep of five speed-change schedules exposed worse dips at 61.7 Hz (−6.23 to −13.14 dB) and 73.4 Hz (−7.61 to −12.44 dB). Restricting interpolation to a dominant low partial brought the original 41.2 Hz result from −19.25 to −12.50 dB. Its 120 single-tone comparisons at 44.1, 48 and 96 kHz had no deterioration greater than 0.93 dB. The mixed-tone sweep still exposed a regression. At 48 kHz, adding a 55 Hz companion and changing speed every 1,871 frames deepened the 41.2 Hz dip from −7.20 to −17.12 dB. Both renders had seven 40 ms windows below −3 dB.
+
+The production guard uses its original behavior. The mixed-tone case is now in `handing_the_low_band_over_and_back_keeps_the_level` and fails the spectral-guard trial. It pins a floor of −8.5 dB and at most nine windows below −3 dB. The test fits both frequencies at once to separate the bass from its companion. With the original guard, the case returned −7.20 dB and all 48 release-profile backing tests passed, with five optional tests ignored. The measurements and probe scripts remain in `.analysis/bass-stretch-clips`.
+
+The 50% to 30% change that produced the deepest low-E dip crossed the 40% whole-window threshold about 76 ms before the next attack. At the handover, the two low-band signals had similar RMS levels (0.087 and 0.085) and a correlation of −0.775. Their crossfade cancelled part of the low E.
+
+A third analysis frame halfway between the existing pair was tested to refine pitch and phase in tapered windows between 25% and 40% speed. At 48 kHz, five speed-change schedules gave 40 single-tone cases and 30 two-tone cases. Moving the threshold to 25% alone improved the original 41.2 Hz case from −19.25 to −5.22 dB. Adding the midpoint estimate produced −5.23 dB. With the estimate active, eight single-tone and four two-tone cases deepened by more than 1 dB relative to production. For example, the single 55 Hz dip went from −5.13 to −13.67 dB with 2,113 frames per speed change. The 41.2 Hz dip with a 55 Hz companion at 35% amplitude went from −3.57 to −10.55 dB with 1,499 frames per change. The test provided no basis to relax the production threshold.
+
 ## Limits
 
 - **Nobody has listened.** The clips need the owner's ears. They were rendered again from the final code: sine

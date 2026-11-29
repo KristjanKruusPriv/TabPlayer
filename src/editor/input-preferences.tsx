@@ -18,8 +18,9 @@ export interface InputPreferences {
   swapPlusMinus:boolean;
   /** Typed note entry and MIDI capture write into the score while it plays (and during a count-in). Off pauses both until playback stops. */
   writeWhilePlaying:boolean;
+  guitarProPasteHelper:boolean;
 }
-export const DEFAULT_INPUT_PREFERENCES:InputPreferences={autoDuration:false,numpadDurations:false,pasteDiagrams:true,advance:true,swapPlusMinus:false,writeWhilePlaying:true};
+export const DEFAULT_INPUT_PREFERENCES:InputPreferences={autoDuration:false,numpadDurations:false,pasteDiagrams:true,advance:true,swapPlusMinus:false,writeWhilePlaying:true,guitarProPasteHelper:false};
 /** The duration last chosen from the keypad or last written onto, which auto-duration applies. */
 export interface EntryDuration {duration:number;dots:number}
 /** The part of a beat these rules read. */
@@ -38,7 +39,7 @@ export function readInputPreferences(storage:PreferenceStorage|undefined=browser
   try{const text=storage?.getItem(storageKey);if(text)stored=JSON.parse(text);}catch{/* Unreadable storage keeps the defaults. */}
   const object=stored&&typeof stored==='object'?stored as Record<string,unknown>:{};
   const read=(key:keyof InputPreferences)=>typeof object[key]==='boolean'?object[key] as boolean:DEFAULT_INPUT_PREFERENCES[key];
-  return {autoDuration:read('autoDuration'),numpadDurations:read('numpadDurations'),pasteDiagrams:read('pasteDiagrams'),advance:read('advance'),swapPlusMinus:read('swapPlusMinus'),writeWhilePlaying:read('writeWhilePlaying')};
+  return {autoDuration:read('autoDuration'),numpadDurations:read('numpadDurations'),pasteDiagrams:read('pasteDiagrams'),advance:read('advance'),swapPlusMinus:read('swapPlusMinus'),writeWhilePlaying:read('writeWhilePlaying'),guitarProPasteHelper:read('guitarProPasteHelper')};
 }
 export function writeInputPreferences(preferences:InputPreferences,storage:PreferenceStorage|undefined=browserStorage()):void {
   try{storage?.setItem(storageKey,JSON.stringify(preferences));}catch{/* Storage can be unavailable; the choice then lasts for this session only. */}
@@ -94,10 +95,10 @@ export const entryAfterWrite=(beat:EntryBeat|null|undefined,entry:EntryDuration|
 
 export interface InputPreferencesPanelProps {
   preferences:InputPreferences;onChange:(change:Partial<InputPreferences>)=>void;
-  preview:boolean;onPreview:(play:boolean)=>void;
+  guitarProAvailable?:boolean;preview:boolean;onPreview:(play:boolean)=>void;
 }
 /** The score-input choices in Preferences. They are viewer settings, so they stay usable on a finalized document. */
-export function InputPreferencesPanel({preferences,onChange,preview,onPreview}:InputPreferencesPanelProps):React.JSX.Element {
+export function InputPreferencesPanel({preferences,onChange,preview,onPreview,guitarProAvailable}:InputPreferencesPanelProps):React.JSX.Element {
   const { t } = useI18n();
   return <fieldset className="input-preferences"><legend>{t('preferences.score_input')}</legend>
     <label className="check"><input type="checkbox" checked={preview} onChange={event=>onPreview(event.target.checked)}/>{t('preferences.play_notes')}</label>
@@ -108,5 +109,6 @@ export function InputPreferencesPanel({preferences,onChange,preview,onPreview}:I
     <label className="check"><input type="checkbox" checked={preferences.writeWhilePlaying} onChange={event=>onChange({writeWhilePlaying:event.target.checked})}/>{t('preferences.write_while_playing')}</label>
     <p className="hint">{t('preferences.write_while_playing_hint')}</p>
     <label className="check"><input type="checkbox" checked={preferences.pasteDiagrams} onChange={event=>onChange({pasteDiagrams:event.target.checked})}/>{t('preferences.paste_diagrams')}</label>
+    {guitarProAvailable&&<label className="check"><input type="checkbox" checked={preferences.guitarProPasteHelper} onChange={event=>onChange({guitarProPasteHelper:event.target.checked})}/>{t('preferences.guitar_pro_paste_helper')}</label>}
   </fieldset>;
 }

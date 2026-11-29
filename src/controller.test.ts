@@ -1,9 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { DocumentController } from './controller';
 import { importer } from '@coderline/alphatab';
-import { buildScore } from './engine';
+import { buildDocument, buildScore, trackIdentity } from './engine';
 import { blankProject, type EditCommand, type Project, type ProjectSnapshot } from './project';
-import { defaultEffects } from './document-settings';
+import { defaultEffects, defaultMix } from './document-settings';
 import { invoke } from '@tauri-apps/api/core';
 import { createDocumentBridge, nativeWorkspaceBridge, type NativeBridge } from './bridge';
 import type { DocumentSnapshot } from './workspace/types';
@@ -35,6 +35,47 @@ function deferred<T>() {
   const promise=new Promise<T>(done=>{resolve=done;});
   return {promise,resolve};
 }
+
+it('records a drum layout and its note rewrite together through save, undo and redo', async()=>{
+  const bridge=makeBridge(),controller=await DocumentController.create(bridge);
+  await controller.edit({type:'addPercussionTrack',name:'Drums',program:0});
+  const track=1,target={track,staff:0,bar:0,voice:0,beat:0};
+  const trackId=trackIdentity(controller.getState().score.tracks[track]);
+  const mix={...defaultMix(),pan:0.25,drumMap:{preset:'test-kit'}};
+  await controller.edit({type:'setTrackMix',trackId,mix});
+  await controller.edit({type:'addPercussionNote',target,articulation:91});
+  const inspect=({score,settings}:Pick<ReturnType<typeof buildDocument>,'score'|'settings'>)=>({
+    note:score.tracks.find(item=>trackIdentity(item)===trackId)!.staves[0].bars[0].voices[0].beats[0].notes[0].percussionArticulation,
+    mix:settings.mixes[trackId],
+  });
+  const before=inspect(controller.getState());
+  const historyLength=controller.getState().snapshot.project.edits.length;
+  const remap:EditCommand={type:'remapPercussion',track,map:[[91,40]],drumMap:null};
+  await controller.edit(remap);
+  const after={note:40,mix:{...defaultMix(),pan:mix.pan}};
+  expect(inspect(controller.getState())).toEqual(after);
+  const project=controller.getState().snapshot.project;
+  expect(project.edits.slice(historyLength)).toEqual([remap]);
+  expect(inspect(buildDocument(JSON.parse(JSON.stringify(project))))).toEqual(after);
+  await controller.undo();
+  expect(inspect(controller.getState())).toEqual(before);
+  await controller.redo();
+  expect(inspect(controller.getState())).toEqual(after);
+  await controller.edit({type:'setTrackMix',trackId,mix:{...after.mix,mute:true}});
+  await controller.undo();
+  expect(inspect(controller.getState())).toEqual(after);
+
+  // Replaying a recorded layout preserves its explicit rows even if they match today's preset.
+  const drumMap={preset:'gm',keys:[[36,36]] as [number,number][]};
+  await controller.edit({type:'remapPercussion',track,map:[[40,91]],drumMap});
+  expect(inspect(controller.getState())).toEqual({note:91,mix:{...after.mix,drumMap}});
+  await controller.edit({type:'moveTrack',track,to:0});
+  await controller.edit({...remap,track:0});
+  await controller.edit({type:'setTrackMix',trackId,mix:{...after.mix,mute:true}});
+  await controller.undo();
+  expect(inspect(controller.getState())).toEqual(after);
+  expect(controller.getState().settings.mixes['base/0']).toEqual(defaultMix());
+});
 
 it('first user edit undo and redo never crosses a template baseline',async()=>{
   const project={...blankProject(),baselineEdits:[{type:'setNote',target:{track:0,staff:0,bar:0,voice:0,beat:0},string:6,fret:5}] as EditCommand[]};
@@ -183,6 +224,21 @@ it('cuts inside the serialized queue with one command and publishes clipboard on
   expect(controller.getState().score.tracks[0].staves[0].bars[0].voices[0].beats[0].notes).toHaveLength(0);
   expect(scoreFromMusicClip(store.get()!).tracks[0].staves[0].bars[0].voices[0].beats[0].notes).toHaveLength(1);
   await controller.undo();expect(controller.getState().score.tracks[0].staves[0].bars[0].voices[0].beats[0].notes).toHaveLength(1);
+});
+it('cuts a whole measure containing a note-less slap and leaves the next measure intact',async()=>{
+  const project:Project={...blankProject(),edits:[0,1].map(bar=>({type:'setBeatGestures',target:{...copyTarget,bar},patch:{deadSlapped:true}}))};
+  const controller=await DocumentController.create(makeBridge(project));
+  const slaps=(score:ReturnType<typeof buildScore>)=>score.tracks[0].staves[0].bars.map(bar=>bar.voices[0].beats.some(beat=>beat.deadSlapped));
+  const current=()=>slaps(controller.getState().score);
+  expect(current()).toEqual([true,true,false,false]);
+  const clip=await controller.cutMusic(copiedBars,'singleTrack');
+  expect(slaps(scoreFromMusicClip(clip))).toEqual([true]);
+  expect(current()).toEqual([false,true,false,false]);
+  const saved=JSON.parse(JSON.stringify(controller.getState().snapshot.project)) as Project;
+  expect(saved.edits.at(-1)).toEqual({type:'cutSelection',selection:copiedBars,preserveDeadSlap:true});
+  expect(slaps(buildScore(saved))).toEqual(current());
+  await controller.undo();expect(current()).toEqual([true,true,false,false]);
+  await controller.redo();expect(current()).toEqual([false,true,false,false]);
 });
 it('multitrack cut expands the exact copied bars and a keep-one failure preserves history and clipboard',async()=>{
   const controller=await DocumentController.create(makeBridge()),store=new ClipboardStore();
@@ -426,6 +482,57 @@ it('refuses the same paste as a new gesture, before anything is recorded, and sa
   await expect(second.edit({type:'pasteMusic',clip,options:pasteOptions(3)})).rejects.toThrow('Paste before or after the whole alternate ending, not inside it.');
   expect(inside.applyEdit).not.toHaveBeenCalled();
   await second.edit({type:'pasteMusic',clip,options:pasteOptions(1)});expect(inside.applyEdit).toHaveBeenCalledOnce();
+});
+
+it.each([
+  {case:'before a later slap',beat:0,quarters:1,slapBar:0,slapBeat:1,before:[960],after:[960]},
+  {case:'across a bar line',beat:3,quarters:2,slapBar:1,slapBeat:0,before:[3840],after:[7680]},
+  {case:'directly over a slap',beat:0,quarters:1,slapBar:0,slapBeat:0,before:[0],after:[]},
+])('pastes a phrase $case and replays the result through undo and redo',async({beat,quarters,slapBar,slapBeat,before,after})=>{
+  const {makeMusicClip}=await import('./editor/clipboard-source'),{music}=await import('./editor/fixtures');
+  const {buildPlaybackPlan}=await import('./audio/plan');
+  const lane={track:0,staff:0,voice:0},target={...lane,bar:0,beat};
+  const project:Project={...blankProject(),edits:[{type:'setBeatGestures',target:{...lane,bar:slapBar,beat:slapBeat},patch:{deadSlapped:true}}]};
+  const clip=makeMusicClip(music(),{kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick:quarters*960},lanes:[lane]}},'singleTrack');
+  const paste={type:'pasteMusic',clip,options:{...pasteOptions(0),target,placement:'currentBar'}} as const;
+  const slapTicks=(score:ReturnType<typeof buildScore>)=>[...new Set(buildPlaybackPlan(score,0).notes.filter(note=>note.articulation==='dead').map(note=>note.startTick))];
+  const controller=await DocumentController.create(makeBridge(project));
+  const currentSlaps=()=>slapTicks(controller.getState().score);
+  expect(currentSlaps()).toEqual(before);
+  await controller.edit(paste);
+  expect(currentSlaps()).toEqual(after);
+  const saved=JSON.parse(JSON.stringify(controller.getState().snapshot.project)) as Project;
+  expect(saved.edits.at(-1)).toMatchObject({type:'pasteMusic',preserveDeadSlap:true});
+  expect(slapTicks(buildScore(saved))).toEqual(after);
+  expect(slapTicks(buildScore({...project,edits:[...project.edits,paste]}))).toEqual([]);
+  await controller.undo();expect(currentSlaps()).toEqual(before);
+  await controller.redo();expect(currentSlaps()).toEqual(after);
+});
+
+it.each(['range','bars'] as const)('pastes both pitches of a trill in a %s on one playable string and preserves older paste history',async(kind)=>{
+  const {makeMusicClip}=await import('./editor/clipboard-source'),{music}=await import('./editor/fixtures');
+  const {buildPlaybackPlan}=await import('./audio/plan');
+  const source=music(),staff=source.tracks[0].staves[0],first=staff.bars[0].voices[0].beats[0];
+  staff.stringTuning.tunings=[64,59,55,50,41,40];
+  Object.assign(first.notes[0],{string:2,fret:6,trillValue:42,trillSpeed:16});
+  for(const beat of first.voice.beats.slice(1)){beat.notes=[];beat.isEmpty=false;}
+  const lane={track:0,staff:0,voice:0},target={...lane,bar:0,beat:0};
+  const clip=makeMusicClip(source,kind==='bars'?{kind,tracks:[0],firstBar:0,lastBar:0}:{kind,range:{start:{bar:0,tick:0},end:{bar:0,tick:960},lanes:[lane]}},'singleTrack');
+  const paste={type:'pasteMusic',clip,options:{...pasteOptions(0),target,placement:kind==='bars'?'beforeBar':'currentBar'}} as const;
+  const project=blankProject(),controller=await DocumentController.create(makeBridge(project));
+  const position=(score:ReturnType<typeof buildScore>)=>{const n=score.tracks[0].staves[0].bars[0].voices[0].beats[0].notes[0];return [n.string,n.fret,n.trillFret];};
+  await controller.edit(paste);
+  const state=controller.getState();
+  expect(position(state.score)).toEqual([1,7,2]);
+  expect(buildPlaybackPlan(state.score,0).notes.map(note=>[note.key,note.startTick,note.endTick])).toEqual([[47,0,240],[42,240,480],[47,480,720],[42,720,960]]);
+  const saved=JSON.parse(JSON.stringify(state.snapshot.project)) as Project;
+  expect(position(buildScore(saved))).toEqual([1,7,2]);
+  expect(position(buildScore({...project,edits:[paste]}))).toEqual([2,2,-3]);
+  if(project.base.kind!=='blank')throw new Error('Expected a blank score');
+  const unplayable=makeBridge({...project,base:{...project.base,tuning:[64,59,55,50,45,43]}});
+  const other=await DocumentController.create(unplayable);
+  await expect(other.edit(paste)).rejects.toThrow('No playable fingering');
+  expect(unplayable.applyEdit).not.toHaveBeenCalled();
 });
 
 it('applies note edits in place, matches a full rebuild through undo and redo, and keeps the score when native refuses',async()=>{

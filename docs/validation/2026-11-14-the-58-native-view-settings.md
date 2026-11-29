@@ -89,3 +89,21 @@ Desktop drivers on the rebuilt app: `parity-key-shift.mjs` (with the new all-gro
 
 - A failed read followed by a retry no longer sends defaults over the native record: only the options chosen in the meantime are laid over what the retry reads (test with a native record of left-handed and letter note names, a failed first read, a change of Show only).
 - `src/shell/toolbar-fit.catalog.test.ts` pins, per language, the display-group and bar-readout texts the toolbar widths were measured with; it fails with "a toolbar caption changed - re-measure with tests/desktop/parity-key-shift.mjs and update toolbar-fit.ts". A note for translators is at the top of `toolbar-fit.ts` and beside the `track_display` texts in each catalog. The transport row measured 1003px in all three languages, so no transport caption is pinned.
+
+## Scale overlay in the instrument dock · 28 November 2026
+
+In Tools → Scales, **Show on instrument** opens the selected scale on the fretboard or the keyboard panel for the selected staff. Rings mark roots and dots mark the other scale tones. Fret positions use sounding pitch, including full capo, partial capo and staff transposition. With **Click to edit notes** enabled, the existing instrument controls write marked positions to the score. Showing or clearing the overlay records no score edit. Clearing returns keyboard focus to the instrument heading.
+
+TypeScript, 186 instrument and scale tests and three focused App checks passed. The App checks cover edit and clear from the main fretboard, keyboard entry from the separate panel and the existing Scale browser entry. The capo control verifies the marked and entered positions at the written fret. Independent review passed after the keyboard-focus and accessible marker updates.
+
+The isolated Windows build showed the D major overlay in the instrument dock. The owner also confirmed **Play scale** works. The isolated overlay build was configured to send silence to the audio device.
+
+## Explicit instrument mode · 28 November 2026
+
+The Instrument dock now saves the chosen mode in `app-settings.json` alongside the neck style, size and note names. Older settings files use Auto, which follows the selected staff. The separate keyboard panel stays in Keys. Neck + keys uses Auto on percussion, and showing a scale overlay on a pitched staff can temporarily use Auto when the saved mode is Drums. Those fallbacks preserve the saved choice.
+
+The dock can read native settings when WebView storage is blocked. With writable browser storage, a pending mode change also survives a restart before the native read or write finishes. On the next launch, the app merges the pending field into the native record and keeps the unrelated settings.
+
+Independent review, TypeScript, 259 instrument, help and Fretlight tests, 22 focused App tests, and 20 native settings tests passed.
+
+The isolated Windows desktop test selected Neck + keys, checked the native settings file, and restarted with a new WebView profile. The reopened Instrument dock restored Neck + keys, handedness and Selected bar focus. The document also restored its separate keyboard panel.

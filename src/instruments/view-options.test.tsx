@@ -46,16 +46,23 @@ it('offers note names, applies them to the keys and the list of notes, and remem
   expect(again.container.querySelector('g[data-key="60"] text')).toHaveTextContent(/^C$/);
 });
 
-it('remembers the neck and the size across views, while the mode itself follows the track again', () => {
+it('restores the explicit mode, neck and size when the dock reopens', () => {
   const { score, notes } = music(); render(view(score, notes));
   fireEvent.change(screen.getByLabelText('Instrument view mode'), { target: { value: 'bass' } });
   fireEvent.click(screen.getByRole('button', { name: 'Expand instrument view' }));
-  expect(readInstrumentViewPreferences()).toMatchObject({ neck: 'bass', expanded: true });
+  expect(readInstrumentViewPreferences()).toMatchObject({ mode: 'bass', neck: 'bass', expanded: true });
   cleanup(); const again = render(view(score, notes));
-  expect(screen.getByLabelText('Instrument view mode')).toHaveValue('auto');
+  expect(screen.getByLabelText('Instrument view mode')).toHaveValue('bass');
   expect(again.container.querySelector('.instrument-view')).toHaveAttribute('data-size', 'expanded');
   fireEvent.change(screen.getByLabelText('Instrument view mode'), { target: { value: 'both' } });
   expect(screen.getByRole('img', { name: 'Bass fretboard' })).toBeInTheDocument();
+  cleanup(); render(view(score, notes));
+  expect(screen.getByLabelText('Instrument view mode')).toHaveValue('both');
+  expect(screen.getByRole('img', { name: 'Bass fretboard' })).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText('Instrument view mode'), { target: { value: 'auto' } });
+  cleanup(); render(view(score, notes));
+  expect(screen.getByLabelText('Instrument view mode')).toHaveValue('auto');
+  expect(screen.getByRole('img', { name: 'Guitar fretboard' })).toBeInTheDocument();
 });
 
 it('remembers what the live view shows and whether clicking edits', () => {
@@ -95,15 +102,36 @@ it('an open view follows the native settings once they arrive, with no choice of
   const { score, notes } = music(), { act } = await import('@testing-library/react');
   const { setNativeSettingsBridge, resetInstrumentViewPreferencesSync, syncInstrumentViewPreferencesFromNative } = await import('./view-preferences');
   resetInstrumentViewPreferencesSync();
-  setNativeSettingsBridge({ read: async () => ({ instrumentView: { leftHanded: true, noteNames: 'letter', neck: null, expanded: true, focus: 'bar' } }), put: async () => ({}) });
+  setNativeSettingsBridge({ read: async () => ({ instrumentView: { leftHanded: true, noteNames: 'letter', neck: 'bass', expanded: true, focus: 'bar', mode: 'bass' } }), put: async () => ({}) });
   try {
     render(<LiveInstrumentView score={score} track={0} staff={0} player={null} />);
     expect(screen.getByRole('checkbox', { name: 'Left-handed' })).not.toBeChecked();
     await act(async () => { await syncInstrumentViewPreferencesFromNative(); });
     expect(screen.getByRole('checkbox', { name: 'Left-handed' })).toBeChecked();
+    expect(screen.getByLabelText('Instrument view mode')).toHaveValue('bass');
     expect((screen.getByLabelText('Show') as HTMLSelectElement).value).toBe('bar');
     expect(notes.length).toBeGreaterThan(0);
   } finally { setNativeSettingsBridge(null); resetInstrumentViewPreferencesSync(); }
+});
+
+it('uses the native mode when the WebView blocks local storage', async () => {
+  const { score, notes } = music(), { act } = await import('@testing-library/react');
+  const { setNativeSettingsBridge, resetInstrumentViewPreferencesSync, syncInstrumentViewPreferencesFromNative } = await import('./view-preferences');
+  resetInstrumentViewPreferencesSync();
+  const blocked = () => { throw new Error('blocked'); };
+  const get = Storage.prototype.getItem, set = Storage.prototype.setItem;
+  Storage.prototype.getItem = blocked; Storage.prototype.setItem = blocked;
+  setNativeSettingsBridge({ read: async () => ({ instrumentView: { mode: 'keys' } }), put: async () => ({}) });
+  try {
+    render(view(score, notes));
+    await act(async () => { await syncInstrumentViewPreferencesFromNative(); });
+    expect(screen.getByLabelText('Instrument view mode')).toHaveValue('keys');
+    cleanup(); render(view(score, notes));
+    expect(screen.getByLabelText('Instrument view mode')).toHaveValue('keys');
+  } finally {
+    Storage.prototype.getItem = get; Storage.prototype.setItem = set;
+    setNativeSettingsBridge(null); resetInstrumentViewPreferencesSync();
+  }
 });
 
 it('says once, quietly, when the options could not be saved, and when the settings belong to a newer build', async () => {

@@ -52,6 +52,18 @@ pub enum InstrumentFocus {
     Next,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InstrumentMode {
+    #[default]
+    Auto,
+    Guitar,
+    Bass,
+    Drums,
+    Keys,
+    Both,
+}
+
 /// How the instrument view is set up for this person. `neck` is `null` while the view follows the track.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -61,6 +73,8 @@ pub struct InstrumentViewSettings {
     pub neck: Option<NeckKind>,
     pub expanded: bool,
     pub focus: InstrumentFocus,
+    #[serde(default)]
+    pub mode: InstrumentMode,
 }
 
 impl Default for InstrumentViewSettings {
@@ -71,6 +85,7 @@ impl Default for InstrumentViewSettings {
             neck: None,
             expanded: false,
             focus: InstrumentFocus::Playing,
+            mode: InstrumentMode::Auto,
         }
     }
 }
@@ -194,7 +209,14 @@ pub struct AppSettings {
     pub read_only: bool,
 }
 
-const OPTIONS: [&str; 5] = ["leftHanded", "noteNames", "neck", "expanded", "focus"];
+const OPTIONS: [&str; 6] = [
+    "leftHanded",
+    "noteNames",
+    "neck",
+    "expanded",
+    "focus",
+    "mode",
+];
 
 /// One value from the file: a field that is not what this build expects falls back to its default on its own.
 fn field<T: serde::de::DeserializeOwned>(
@@ -216,6 +238,7 @@ fn repaired(section: &Map<String, Value>) -> InstrumentViewSettings {
         neck: field(section, "neck", d.neck),
         expanded: field(section, "expanded", d.expanded),
         focus: field(section, "focus", d.focus),
+        mode: field(section, "mode", d.mode),
     }
 }
 
@@ -550,6 +573,7 @@ mod tests {
             neck: Some(NeckKind::Bass),
             expanded: true,
             focus: InstrumentFocus::Bar,
+            mode: InstrumentMode::Both,
         }
     }
 
@@ -571,7 +595,7 @@ mod tests {
         assert_eq!(
             stored(&directory),
             json!({"format":"tabplayer-settings","version":1,"instrumentView":{
-                "leftHanded":true,"noteNames":"letter","neck":"bass","expanded":true,"focus":"bar"}})
+                "leftHanded":true,"noteNames":"letter","neck":"bass","expanded":true,"focus":"bar","mode":"both"}})
         );
     }
 
@@ -820,8 +844,12 @@ mod tests {
         let old = json!({"format":"tabplayer-settings","version":1,
             "instrumentView":{"leftHanded":true,"noteNames":"letter","neck":"bass","expanded":true,"focus":"bar"}});
         std::fs::write(file(root.path()), serde_json::to_vec(&old).unwrap()).unwrap();
+        let previous_choice = InstrumentViewSettings {
+            mode: InstrumentMode::Auto,
+            ..chosen()
+        };
         let read = read_settings(root.path()).unwrap();
-        assert_eq!(read.instrument_view, Some(chosen()));
+        assert_eq!(read.instrument_view, Some(previous_choice));
         assert_eq!(read.score_errors, None);
         assert_eq!(read.new_score, None);
         assert_eq!(read.view_defaults, None);
@@ -846,7 +874,7 @@ mod tests {
         assert_eq!(read.score_errors, Some(ScoreErrorSettings { mark: false }));
         assert_eq!(read.new_score, Some(authored()));
         assert_eq!(read.view_defaults, Some(views()));
-        assert_eq!(read.instrument_view, Some(chosen()));
+        assert_eq!(read.instrument_view, Some(previous_choice));
     }
 
     #[test]

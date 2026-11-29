@@ -58,6 +58,9 @@ export async function verifyPackage({packageRoot,referenceRoot=join(repository,'
   const manifests=packageFiles.filter(path=>basename(path)==='manifest.json'&&basename(dirname(path))==='audio');
   if(manifests.length!==1)throw new Error(`Expected one extracted audio manifest, found ${manifests.length}`);
   const audioRoot=dirname(manifests[0]);
+  for(const path of ['LICENSE','THIRD_PARTY_NOTICES.md']) {
+    await verifyHash(dirname(audioRoot),path,await fileHash(await checkedPath(sourceRoot,path)));
+  }
   const libraryManifests=packageFiles.filter(path=>basename(path)==='manifest.json'&&basename(dirname(path))==='library');
   if(libraryManifests.length!==1)throw new Error(`Expected one extracted library manifest, found ${libraryManifests.length}`);
   const libraryRoot=dirname(libraryManifests[0]);

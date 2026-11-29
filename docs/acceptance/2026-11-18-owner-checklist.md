@@ -30,7 +30,7 @@ Use one of your own scores unless a line says otherwise.
 
 | Ticket | Try | Passes when |
 |---|---|---|
-| THE-212 | Slow a backing track with bass to 50 % and 75 %; listen to a repeated low E | The bass keeps its level and does not flutter or dip around the attacks |
+| THE-212 | Compare the current and prior renders at 50%, 75% and 150%, then try a real backing track with low E. See the [listening set and measurements](../validation/2026-11-16-gp8-backing-bass-stretch-2.md#28-november-2026-follow-up). | The bass keeps its pitch and level without audible flutter or dips around attacks and speed changes |
 | THE-57 | Try the four metronome sounds; shift the key by a few semitones; set a fixed tempo with a backing track | The sounds are usable, the shifted key sounds right at the ends of the range, the backing follows without flutter |
 | THE-57 | Export audio with "Include count-in" on (set count-in bars in the practice settings first) | The file starts with the count-in and the music follows on the beat |
 | THE-60 | Play a score with a golpe | It sounds like a tap on the body |

@@ -1,16 +1,18 @@
 import { describe,expect,it } from 'vitest';
-import { writeFileSync,mkdirSync } from 'node:fs';
+import { readFileSync,writeFileSync,mkdirSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
 import { build } from 'rolldown';
-import { model, Settings } from '@coderline/alphatab';
+import { importer, midi, model, Settings } from '@coderline/alphatab';
 import { buildScore } from '../engine';
 import { blankProject } from '../project';
-import { exportMidi } from './midi';
+import { exportClipboardMidi,exportMidi } from './midi';
+import { makeMusicClip } from '../editor/clipboard-source';
 import { loadInterchangeScore } from '../interchange/gp';
 import { exportGp,previewEdit } from '../engine';
+import { backingLocationsForScore,buildPlaybackPlan } from '../audio/plan';
 // Independent Standard MIDI byte decoder; does not use alphaTab's reader or writer.
 function decode(bytes:Uint8Array) {
   const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);let p=0;
@@ -28,6 +30,155 @@ function decode(bytes:Uint8Array) {
     }
   }expect(p).toBe(bytes.length);return {events,format,division};
 }
+it.each([
+  ['D.C. al Fine with Fine in the second ending',4,model.Direction.JumpDaCapoAlFine,2,model.Direction.TargetFine,[0,1,0,2,3,4,0,1,0,2]],
+  ['D.C. al Fine with Fine in the first ending',4,model.Direction.JumpDaCapoAlFine,1,model.Direction.TargetFine,[0,1,0,2,3,4,0,1]],
+  ['plain Da Capo with Fine in the first ending',3,model.Direction.JumpDaCapo,1,model.Direction.TargetFine,[0,1,0,2,3,0,1,0,2,3,4,5]],
+  ['D.C. al Coda with To Coda in the second ending',3,model.Direction.JumpDaCapoAlCoda,2,model.Direction.JumpDaCoda,[0,1,0,2,3,0,1,0,2,4,5]],
+  ['D.C. al Double Coda with To Double Coda in the second ending',3,model.Direction.JumpDaCapoAlDoubleCoda,2,model.Direction.JumpDaDoubleCoda,[0,1,0,2,3,0,1,0,2,5]],
+] as const)('follows the native route for %s',(_label,jumpBar,jump,targetBar,target,bars)=>{
+  const source=loadInterchangeScore(readFileSync('src/interchange/fixtures/gp8-native-fine-repeat.gp'),new Settings());
+  source.masterBars[2].directions=null;
+  source.masterBars[4].directions=null;
+  source.masterBars[jumpBar].directions=new Set([jump]);
+  source.masterBars[targetBar].directions=new Set([target]);
+  if(jump===model.Direction.JumpDaCapoAlCoda||jump===model.Direction.JumpDaCapoAlDoubleCoda)source.masterBars[4].directions=new Set([model.Direction.TargetCoda]);
+  if(jump===model.Direction.JumpDaCapoAlDoubleCoda)source.masterBars[5].directions=new Set([model.Direction.TargetDoubleCoda]);
+  const pitches=bars.map(bar=>[60,62,64,65,67,69][bar]);
+  const plan=buildPlaybackPlan(source,1);
+  const {events,division}=decode(exportMidi(source,{tracks:[0],range:null}));
+  expect(division).toBe(960);
+  expect(events.filter(e=>e.type===144).map(e=>[e.tick,e.data[0]])).toEqual(pitches.map((note,i)=>[i*3840,note]));
+  expect(events.filter(e=>e.type===128).map(e=>[e.tick,e.data[0]])).toEqual(pitches.map((note,i)=>[(i+1)*3840,note]));
+  expect(plan.occurrences.map(o=>o.bar)).toEqual(bars);
+  expect(plan.durationMs).toBe(bars.length*2000);
+  expect(backingLocationsForScore(source).map(o=>o.bar)).toEqual(bars);
+});
+describe.each([
+  ['D.S.',model.Direction.TargetSegno,[
+    model.Direction.JumpDalSegno,model.Direction.JumpDalSegnoAlFine,
+    model.Direction.JumpDalSegnoAlCoda,model.Direction.JumpDalSegnoAlDoubleCoda,
+  ]],
+  ['D.S.S.',model.Direction.TargetSegnoSegno,[
+    model.Direction.JumpDalSegnoSegno,model.Direction.JumpDalSegnoSegnoAlFine,
+    model.Direction.JumpDalSegnoSegnoAlCoda,model.Direction.JumpDalSegnoSegnoAlDoubleCoda,
+  ]],
+] as const)('%s returns to a repeat opening',(_label,segno,jumps)=>{
+  it.each([
+    ['plain',0,model.Direction.TargetFine,null,[4,5]],
+    ['al Fine',1,model.Direction.TargetFine,null,[]],
+    ['al Coda',2,model.Direction.JumpDaCoda,model.Direction.TargetCoda,[5]],
+    ['al Double Coda',3,model.Direction.JumpDaDoubleCoda,model.Direction.TargetDoubleCoda,[5]],
+  ] as const)('replays the alternate endings with the %s direction',(_variant,jump,ending,coda,afterReturn)=>{
+    const settings=new Settings();
+    const written=importer.ScoreLoader.loadAlphaTex(':1 1.2 | 3.2 | 5.2 | 6.2 | 8.2 | 10.2 |',settings);
+    written.masterBars[1].isRepeatStart=true;
+    written.masterBars[1].directions=new Set([segno]);
+    written.masterBars[2].repeatCount=2;
+    written.masterBars[2].alternateEndings=1;
+    written.masterBars[3].alternateEndings=2;
+    written.masterBars[3].directions=new Set([ending]);
+    written.masterBars[4].directions=new Set([jumps[jump]]);
+    if(coda!==null)written.masterBars[5].directions=new Set([coda]);
+    const score=model.JsonConverter.jsonToScore(model.JsonConverter.scoreToJson(written),settings);
+    const bars=[0,1,2,1,3,4,1,2,1,3,...afterReturn];
+    const notes=bars.map(bar=>[60,62,64,65,67,69][bar]);
+    const plan=buildPlaybackPlan(score,1);
+    const {events,division}=decode(exportMidi(score,{tracks:[0],range:null}));
+    expect(events.filter(e=>e.type===144).map(e=>[e.tick,e.data[0]])).toEqual(notes.map((note,i)=>[i*4*division,note]));
+    expect(events.filter(e=>e.type===128).map(e=>[e.tick,e.data[0]])).toEqual(notes.map((note,i)=>[(i+1)*4*division,note]));
+    expect(plan.occurrences.map(o=>o.bar)).toEqual(bars);
+    expect(plan.durationMs).toBe(bars.length*2000);
+    expect(backingLocationsForScore(score).map(o=>o.bar)).toEqual(bars);
+  });
+});
+it.each([
+  ['three unmarked repeats',[[1,3,0]],[0,1,0,1,0,1,2,3,4,5]],
+  ['a single first ending with a count of three',[[1,3,1]],[0,1,0,2,3,4,5]],
+  ['two endings with a count of four',[[1,4,1],[2,0,2]],[0,1,0,2,3,4,5]],
+  ['three endings with a count of two',[[1,2,3],[2,0,4]],[0,1,0,1,0,2,3,4,5]],
+  ['a missing second ending before the third',[[1,3,1],[2,0,4]],[0,1,0,0,2,3,4,5]],
+  ['two separate closings before the final ending',[[1,3,1],[2,3,2],[3,0,4]],[0,1,0,2,0,3,4,5]],
+  ['closings used in a different order than written',[[1,3,5],[2,3,2]],[0,1,0,2,0,1,3,4,5]],
+] as const)('matches Guitar Pro playback for %s',(_label,marks,bars)=>{
+  const settings=new Settings();
+  const score=importer.ScoreLoader.loadAlphaTex(':1 1.2 | 3.2 | 5.2 | 6.2 | 8.2 | 10.2 |',settings);
+  score.masterBars[0].isRepeatStart=true;
+  for(const [bar,count,endings] of marks){
+    score.masterBars[bar].repeatCount=count;
+    score.masterBars[bar].alternateEndings=endings;
+  }
+  score.rebuildRepeatGroups();
+  const notes=bars.map(bar=>[60,62,64,65,67,69][bar]);
+  const {events,division}=decode(exportMidi(score,{tracks:[0],range:null}));
+  expect(events.filter(e=>e.type===144).map(e=>[e.tick,e.data[0]])).toEqual(notes.map((note,i)=>[i*4*division,note]));
+  expect(events.filter(e=>e.type===128).map(e=>[e.tick,e.data[0]])).toEqual(notes.map((note,i)=>[(i+1)*4*division,note]));
+  expect(buildPlaybackPlan(score,1).occurrences.map(o=>o.bar)).toEqual(bars);
+  expect(backingLocationsForScore(score).map(o=>o.bar)).toEqual(bars);
+});
+it.each([
+  ['D.S. al Coda and To Coda on the same bar',[
+    [3,model.Direction.TargetSegno],[4,model.Direction.TargetCoda],[5,model.Direction.JumpDalSegnoAlCoda,model.Direction.JumpDaCoda],
+  ],[0,1,0,2,3,4,5,3,4,5,4,5],true],
+  ['D.C. al Coda and To Coda on the same bar',[
+    [2,model.Direction.TargetCoda],[4,model.Direction.JumpDaCapoAlCoda,model.Direction.JumpDaCoda],
+  ],[0,1,2,3,4,0,1,2,3,4,2,3,4,5],false],
+  ['D.S.S. al Double Coda and To Double Coda on the same bar',[
+    [0,model.Direction.TargetSegnoSegno],[2,model.Direction.TargetDoubleCoda],
+    [4,model.Direction.JumpDalSegnoSegnoAlDoubleCoda,model.Direction.JumpDaDoubleCoda],
+  ],[0,1,2,3,4,0,1,2,3,4,2,3,4,5],false],
+  ['D.S. al Coda followed by a separate D.S.S.',[
+    [0,model.Direction.TargetSegno],[1,model.Direction.JumpDaCoda],[2,model.Direction.JumpDalSegnoAlCoda],
+    [3,model.Direction.TargetCoda,model.Direction.TargetSegnoSegno],[4,model.Direction.JumpDalSegnoSegno],
+  ],[0,1,2,0,1,3,4,3,4,5],false],
+] as const)('finishes the Guitar Pro route for %s',(_label,signs,bars,hasRepeat)=>{
+  const settings=new Settings();
+  const score=importer.ScoreLoader.loadAlphaTex(':1 1.2 | 3.2 | 5.2 | 6.2 | 8.2 | 10.2 |',settings);
+  for(const [bar,...directions] of signs)score.masterBars[bar].directions=new Set(directions);
+  if(hasRepeat){
+    score.masterBars[0].isRepeatStart=true;
+    score.masterBars[1].repeatCount=3;
+    score.masterBars[1].alternateEndings=1;
+    score.masterBars[2].alternateEndings=2;
+    score.rebuildRepeatGroups();
+  }
+  // Bound the note stream before calling the regular exporter and playback planner.
+  const handler=new midi.AlphaSynthMidiFileHandler(new midi.MidiFile());
+  const addNote=handler.addNote.bind(handler);
+  let noteCount=0;
+  handler.addNote=(...args)=>{
+    if(++noteCount>bars.length)throw new Error('Navigation continued past the final note.');
+    addNote(...args);
+  };
+  new midi.MidiFileGenerator(score,settings,handler).generate();
+
+  const notes=bars.map(bar=>[60,62,64,65,67,69][bar]);
+  const {events,division}=decode(exportMidi(score,{tracks:[0],range:null}));
+  expect(events.filter(e=>e.type===144).map(e=>[e.tick,e.data[0]])).toEqual(notes.map((note,i)=>[i*4*division,note]));
+  expect(events.filter(e=>e.type===128).map(e=>[e.tick,e.data[0]])).toEqual(notes.map((note,i)=>[(i+1)*4*division,note]));
+  expect(buildPlaybackPlan(score,1).occurrences.map(o=>o.bar)).toEqual(bars);
+  expect(backingLocationsForScore(score).map(o=>o.bar)).toEqual(bars);
+});
+it('places only the selected quarter and eighth on the GP8 clipboard, contiguous across a barline at 480 PPQ',()=>{
+  const source=importer.ScoreLoader.loadAlphaTex(':4 3.1 5.1 7.1 8.1 | :8 10.1 12.1 :4 4.1 4.1 4.1 |',new Settings());
+  const clip=makeMusicClip(source,{kind:'range',range:{start:{bar:0,tick:2880},end:{bar:1,tick:480},lanes:[{track:0,staff:0,voice:0}]}},'singleTrack');
+  const {events,division}=decode(exportClipboardMidi(clip));
+  expect(division).toBe(480);
+  expect(events.filter(e=>e.type===144).map(e=>[e.tick,e.data[0]])).toEqual([[0,72],[480,74]]);
+  expect(events.filter(e=>e.type===128).map(e=>[e.tick,e.data[0]])).toEqual([[480,72],[720,74]]);
+  expect(events.filter(e=>e.type===47).map(e=>e.tick)).toEqual([720,720]);
+});
+
+it.each([[1920,960],[2880,1440]])('ends the clipboard MIDI at the selected tick %i, including a trailing rest', (tick,end)=>{
+  const source=importer.ScoreLoader.loadAlphaTex(':4 0.1 2.1 r 5.1 |',new Settings());
+  const clip=makeMusicClip(source,{kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick},lanes:[{track:0,staff:0,voice:0}]}},'singleTrack');
+  const {events,division}=decode(exportClipboardMidi(clip));
+  expect(division).toBe(480);
+  expect(events.filter(e=>e.type===144).map(e=>[e.tick,e.data[0]])).toEqual([[0,64],[480,66]]);
+  expect(events.filter(e=>e.type===128).map(e=>[e.tick,e.data[0]])).toEqual([[480,64],[960,66]]);
+  expect(events.filter(e=>e.type===47).map(e=>[e.track,e.tick])).toEqual([[0,end],[1,end]]);
+});
+
 function score() {
   const s=buildScore(blankProject());s.tracks[0].name='Guitar Ä';s.tracks[0].playbackInfo.program=29;
   for(let bar=0;bar<4;bar++){const beat=s.tracks[0].staves[0].bars[bar].voices[0].beats[0];beat.automations=beat.automations.filter(a=>a.type!==model.AutomationType.Instrument);const n=new model.Note();n.string=6;n.fret=bar;n.isPalmMute=bar===1;beat.addNote(n);beat.isEmpty=false;}

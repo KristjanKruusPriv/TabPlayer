@@ -1443,7 +1443,6 @@ pub async fn export_audio(
     let launch_settings = settings.clone();
     let include_backing = request.include_backing;
     let document_id = document.document_id.clone();
-    let export_doc_id = document.document_id.clone();
     let selected_track_ids: Vec<String> = request.tracks.iter().map(|t| t.id.clone()).collect();
     let plan_tracks_for_slots = plan.tracks.clone();
     let (mut capture, root, slot_requests, plugin_service) =
@@ -1509,7 +1508,11 @@ pub async fn export_audio(
             let offline_plugins = if let Some(plugins) = &plugin_service {
                 if !slot_requests.is_empty() {
                     let offline = plugins
-                        .offline_inserts(&export_doc_id, &slot_requests, request.format.sample_rate)
+                        .offline_inserts_cancellable(
+                            &slot_requests,
+                            request.format.sample_rate,
+                            &capture.job.cancel,
+                        )
                         .map_err(|e| e.to_string())?;
                     capture.job.warnings(offline.warnings.clone());
                     Some(offline)

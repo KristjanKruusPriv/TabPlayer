@@ -1,20 +1,21 @@
 import { useI18n } from '../i18n';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { model } from '@coderline/alphatab';
-import type { NativePlaybackController } from '../audio/NativePlaybackController';
 import type { BeatTarget } from '../project';
 import type { InstrumentFocus } from './focus';
-import { useFocusedNotes } from './use-focused-notes';
+import { useFocusedNotes, type FocusPlayer } from './use-focused-notes';
 import type { EditCommand } from '../edit-types';
 import type { EntryFollow } from './entry';
+import type { ScaleOverlay } from '../editor/harmony-types';
 import { InstrumentView, type PickBy } from './InstrumentView';
 import { announceInstrumentFocus, currentInstrumentFocus, currentInstrumentSettingsProblem, readInstrumentViewPreferences, subscribeInstrumentFocus, subscribeInstrumentSettingsProblem, writeInstrumentViewPreferences } from './view-preferences';
 
-export function LiveInstrumentView({score,track,staff,target=null,noteIndex=null,player,onEdit,onSelect,busy=false,locked=false,string,panel}: {
+export function LiveInstrumentView({score,track,staff,target=null,noteIndex=null,player,onEdit,onSelect,busy=false,locked=false,string,panel,scaleOverlay,onClearScale}: {
   score:model.Score;track:number;staff:number;target?:BeatTarget|null;
   /** Sends an edit made from the view through the app's edit path; without it the view cannot edit. */
   onEdit?:(command:EditCommand,follow:EntryFollow)=>void;/** Selects in the score the beat, string and note of a mark clicked in the view. */onSelect?:(target:BeatTarget,string:number|undefined,noteIndex:number|undefined,by:PickBy)=>void;/** The note selected in the score: a pick of the same position then moves on from it. */noteIndex?:number|null;busy?:boolean;/** The document is finalized: entry mode is unavailable. */locked?:boolean;string?:number;/** Shows one instrument alone, as its own dock panel. */panel?:'keyboard';
-  player:(Pick<NativePlaybackController,'subscribe'|'getState'|'activeNotes'>&Partial<Pick<NativePlaybackController,'scheduledNotes'>>)|null;
+  player:FocusPlayer|null;
+  scaleOverlay?:ScaleOverlay;onClearScale?:()=>void;
 }) {
   const { t } = useI18n();
   const focuses:Record<InstrumentFocus,{label:string;caption:string;empty:string}>={
@@ -33,7 +34,7 @@ export function LiveInstrumentView({score,track,staff,target=null,noteIndex=null
   const shownFocus:InstrumentFocus=editMode?'beat':focus,shown=focuses[shownFocus];
   const empty=editMode||focus==='playing'?shown.empty:state?.error?t('instruments.playback_unavailable'):!state?.ready||!scheduled?t('instruments.playback_not_ready'):shown.empty;
   return <section className="live-instrument-view" aria-label={panel==='keyboard'?t('instruments.keyboard_panel'):t('instruments.instrument_view')}>
-    <InstrumentView lockedMode={panel==='keyboard'?'keys':undefined} score={score} track={track} staff={staff} notes={notes} held={held} caption={shown.caption} empty={empty}
+    <InstrumentView lockedMode={panel==='keyboard'?'keys':undefined} score={score} track={track} staff={staff} notes={notes} held={held} caption={shown.caption} empty={empty} scaleOverlay={scaleOverlay} onClearScale={onClearScale}
       onSelect={onSelect} selected={target?{target,noteIndex}:null} entry={editing&&onEdit&&!locked?{target,busy,string,onEdit}:undefined}
       controls={<>{settingsProblem?<span className="instrument-settings-note" role="status">{t(settingsProblem==='newer'?'instruments.settings_newer':'instruments.settings_not_saved')}</span>:null}{onEdit?<label className="instrument-check"><input type="checkbox" checked={editing&&!locked} disabled={locked} title={locked?t('project.finalized'):undefined} onChange={event=>chooseEditing(event.target.checked)}/>{t('instruments.click_to_edit')}</label>:null}<label>{t('instruments.show_focus')}<select value={focus} disabled={editMode} onChange={event=>setFocus(event.target.value as InstrumentFocus)}>{Object.entries(focuses).map(([value,{label}])=><option key={value} value={value}>{label}</option>)}</select></label></>}/>
   </section>;

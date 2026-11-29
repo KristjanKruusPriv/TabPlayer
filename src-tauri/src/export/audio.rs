@@ -902,8 +902,6 @@ mod tests {
             _kind: tabplayer_plugin_protocol::control::PluginKind,
             _rate: u32,
             _state: crate::plugins::helper::StateParts,
-            _supervisor: &crate::plugins::supervisor::Supervisor,
-            _key: crate::plugins::supervisor::HelperKey,
         ) -> Result<
             std::sync::Arc<dyn crate::plugins::service::HelperSession>,
             crate::plugins::helper::HelperError,
@@ -1015,7 +1013,6 @@ mod tests {
             HelperSession, Launcher, PluginPaths, PluginService, SlotRequest,
         };
         use crate::plugins::status::PluginStatus;
-        use crate::plugins::supervisor::{HelperKey, Supervisor};
         use crate::settings::{PluginFormat, PluginSlot};
         use std::sync::Arc;
         use std::sync::atomic::{AtomicU32, Ordering};
@@ -1052,8 +1049,6 @@ mod tests {
                 _kind: tabplayer_plugin_protocol::control::PluginKind,
                 _rate: u32,
                 _state: StateParts,
-                _supervisor: &Supervisor,
-                _key: HelperKey,
             ) -> Result<Arc<dyn HelperSession>, HelperError> {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 panic!("launch_session called unexpectedly");
@@ -1474,6 +1469,71 @@ mod tests {
             got.extend_from_slice(&buffer[..n]);
         }
         (render.total_frames(), got)
+    }
+
+    #[test]
+    fn metronome_export_follows_progressive_tempo_in_both_directions() {
+        use std::sync::Arc;
+        let time_at_beat = |beat: u32| match beat {
+            0..=8 => 120.0 * beat as f64 / (80.0 + (6400.0 + 2400.0 * beat as f64).sqrt()),
+            9..=12 => 4.0 + 0.375 * (beat - 8) as f64,
+            13..=20 => {
+                let ramp_beat = (beat - 12) as f64;
+                5.5 + 120.0 * ramp_beat / (160.0 + (25600.0 - 2400.0 * ramp_beat).sqrt())
+            }
+            _ => 9.5 + 0.75 * (beat - 20) as f64,
+        };
+        let occurrences: Vec<_> = (0..6)
+            .map(|bar| {
+                serde_json::json!({
+                    "bar":bar, "occurrence":0, "meterNumerator":4, "meterDenominator":4,
+                    "startTick":bar*3840, "endTick":(bar+1)*3840,
+                    "startMs":time_at_beat(bar*4)*1000.0, "endMs":time_at_beat((bar+1)*4)*1000.0
+                })
+            })
+            .collect();
+        let plan: PlaybackPlan = serde_json::from_value(serde_json::json!({
+            "generation":1, "ppq":960, "durationTick":23040, "durationMs":12500,
+            "tracks":[{"id":"t1", "program":0, "percussion":false}], "occurrences":occurrences,
+            "tempos":[
+                {"tick":0, "bpm":80, "rampEndBpm":160}, {"tick":7680, "bpm":160},
+                {"tick":11520, "bpm":160, "rampEndBpm":80}, {"tick":19200, "bpm":80}
+            ], "notes":[], "midi":[]
+        }))
+        .unwrap();
+        let ids = ["t1"];
+        let rate = 44100;
+        let renderer = Renderer::new(
+            Arc::new(plan.clone()),
+            export_resources(),
+            dry_gm_settings(&ids),
+            rate,
+        )
+        .unwrap();
+        let mut request = range_request(&ids, 0.0);
+        request.format = AudioFormat::wav(rate, 24);
+        request.range = None;
+        request.metronome = true;
+        let (frames, mix) =
+            render_all_mix(AudioExportRender::new(renderer, &plan, request).unwrap());
+        assert!((frames as i64 - 551250).abs() <= 1);
+        let mut attacks = Vec::new();
+        let mut last_sound = None;
+        for (frame, _) in mix
+            .iter()
+            .enumerate()
+            .filter(|(_, sample)| sample[0].abs() > 0.0001)
+        {
+            if last_sound.is_none_or(|last| frame - last > rate as usize / 8) {
+                attacks.push(frame);
+            }
+            last_sound = Some(frame);
+        }
+        assert_eq!(attacks.len(), 24);
+        for (beat, frame) in attacks.into_iter().enumerate() {
+            let error = (frame as f64 / rate as f64 - time_at_beat(beat as u32)).abs();
+            assert!(error < 0.0005, "beat {beat} differs by {error} seconds");
+        }
     }
 
     fn count_in_export(

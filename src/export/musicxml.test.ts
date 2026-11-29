@@ -1031,11 +1031,10 @@ describe('MusicXML export',()=>{
   // Bend curves as distinct quarter-tone values; alphaTab's import respaces offsets evenly.
   const bendValues=(note:model.Note)=>note.bendPoints?.map(point=>point.value).filter((value,index,all)=>!index||value!==all[index-1])??[];
   it.each([
-    // alphaTab's Note.finish drops a hold point from a 3-point bend: 0→4 over the note.
-    ['a bend',[[0,0],[30,4],[60,4]],[['2','0','100','']],[0,4]],
+    ['a bend',[[0,0],[30,4],[60,4]],[['2','0','50','']],[0,4]],
     ['a bend and release',[[0,0],[15,4],[45,4],[60,0]],[['2','0','25',''],['-2','75','100','release']],[0,4,0]],
     ['a pre-bend',[[0,4],[60,4]],[['-2',null,null,'pre-bend']],[4]],
-    ['a pre-bend and release',[[0,4],[30,4],[60,0]],[['-2',null,null,'pre-bend'],['-2','0','100','release']],[4,0]],
+    ['a pre-bend and release',[[0,4],[30,4],[60,0]],[['-2',null,null,'pre-bend'],['-2','50','100','release']],[4,0]],
     ['a half-step bend',[[0,0],[60,2]],[['1','0','100','']],[0,2]],
   ] as [string,number[][],(string|null)[][],number[]][])('writes %s as MusicXML bends',(_name,points,bends,values)=>{
     const score=guitar(),note=score.tracks[0].staves[0].bars[0].voices[0].beats[0].notes[0];

@@ -9,6 +9,7 @@ import { LiveInstrumentView } from './LiveInstrumentView';
 import { trackIdentity } from '../engine';
 
 afterEach(cleanup);
+const pickedNotes = (...args: Parameters<typeof focusNotes>) => focusNotes(...args).notes;
 type BarSpec = { frets?: number[]; simile?: boolean; repeat?: boolean; grace?: number };
 /** Quarter notes on the low E string, one bar per spec: frets 0-3, then 5-8 by default. */
 function music(specs: BarSpec[] = [{frets:[0,1,2,3]},{frets:[5,6,7,8]}]) {
@@ -32,40 +33,40 @@ const input=(plan:ReturnType<typeof buildPlaybackPlan>,patch:Partial<FocusInput>
 
 it('picks the notes of the selected beat, the selected bar or the next beat',()=>{
   const {plan}=music();
-  expect(frets(focusNotes('beat',input(plan,{target:at(0,1)})))).toEqual([1]);
-  expect(frets(focusNotes('bar',input(plan,{target:at(1,0)})))).toEqual([5,6,7,8]);
+  expect(frets(pickedNotes('beat',input(plan,{target:at(0,1)})))).toEqual([1]);
+  expect(frets(pickedNotes('bar',input(plan,{target:at(1,0)})))).toEqual([5,6,7,8]);
   // Stopped, the next beat follows the selected one; playing or paused, it follows the playback position.
-  expect(frets(focusNotes('next',input(plan,{target:at(0,1)})))).toEqual([2]);
-  expect(frets(focusNotes('next',input(plan,{target:at(0,1),tick:3000})))).toEqual([5]);
-  expect(frets(focusNotes('next',input(plan,{target:at(0,1),tick:3840})))).toEqual([6]);
-  expect(focusNotes('next',input(plan,{target:at(1,3)}))).toEqual([]);
-  expect(focusNotes('playing',input(plan,{active:plan.notes.slice(0,1),target:at(1,0)}))).toEqual(plan.notes.slice(0,1));
+  expect(frets(pickedNotes('next',input(plan,{target:at(0,1)})))).toEqual([2]);
+  expect(frets(pickedNotes('next',input(plan,{target:at(0,1),tick:3000})))).toEqual([5]);
+  expect(frets(pickedNotes('next',input(plan,{target:at(0,1),tick:3840})))).toEqual([6]);
+  expect(pickedNotes('next',input(plan,{target:at(1,3)}))).toEqual([]);
+  expect(pickedNotes('playing',input(plan,{active:plan.notes.slice(0,1),target:at(1,0)}))).toEqual(plan.notes.slice(0,1));
 });
 
 it('follows the count-in, the loop and the playback range',()=>{
   const {plan}=music();
   // The count-in leads to the notes at the playback position.
-  expect(frets(focusNotes('next',input(plan,{tick:3840,counting:true})))).toEqual([5]);
+  expect(frets(pickedNotes('next',input(plan,{tick:3840,counting:true})))).toEqual([5]);
   // Near the end of a loop the next beat is the loop's first one.
-  expect(frets(focusNotes('next',input(plan,{tick:3000,loop:{startTick:960,endTick:3840}})))).toEqual([1]);
-  expect(frets(focusNotes('next',input(plan,{tick:1000,loop:{startTick:960,endTick:3840}})))).toEqual([2]);
+  expect(frets(pickedNotes('next',input(plan,{tick:3000,loop:{startTick:960,endTick:3840}})))).toEqual([1]);
+  expect(frets(pickedNotes('next',input(plan,{tick:1000,loop:{startTick:960,endTick:3840}})))).toEqual([2]);
   // A range ends where it ends.
-  expect(focusNotes('next',input(plan,{tick:3000,range:{startTick:0,endTick:3840}}))).toEqual([]);
+  expect(pickedNotes('next',input(plan,{tick:3000,range:{startTick:0,endTick:3840}}))).toEqual([]);
 });
 
 it('shows the first pass of repeats, repeat-bar notes in their own bar, and skips grace notes of the selected beat',()=>{
   const repeated=music([{frets:[0,1,2,3],repeat:true},{frets:[5,6,7,8]}]).plan;
-  expect(frets(focusNotes('bar',input(repeated,{target:at(0,0)})))).toEqual([0,1,2,3]);
-  expect(focusNotes('bar',input(repeated,{target:at(0,0)})).every(note=>note.occurrence===0)).toBe(true);
+  expect(frets(pickedNotes('bar',input(repeated,{target:at(0,0)})))).toEqual([0,1,2,3]);
+  expect(pickedNotes('bar',input(repeated,{target:at(0,0)})).every(note=>note.occurrence===0)).toBe(true);
   const simile=music([{frets:[0,1,2,3]},{simile:true}]).plan;
-  expect(frets(focusNotes('bar',input(simile,{target:at(0,0)})))).toEqual([0,1,2,3]);
-  expect(new Set(focusNotes('bar',input(simile,{target:at(0,0)})).map(note=>note.startTick)).size).toBe(4);
-  expect(frets(focusNotes('bar',input(simile,{target:at(1,0)})))).toEqual([0,1,2,3]);
-  expect(focusNotes('bar',input(simile,{target:at(1,0)})).every(note=>note.startTick>=3840)).toBe(true);
+  expect(frets(pickedNotes('bar',input(simile,{target:at(0,0)})))).toEqual([0,1,2,3]);
+  expect(new Set(pickedNotes('bar',input(simile,{target:at(0,0)})).map(note=>note.startTick)).size).toBe(4);
+  expect(frets(pickedNotes('bar',input(simile,{target:at(1,0)})))).toEqual([0,1,2,3]);
+  expect(pickedNotes('bar',input(simile,{target:at(1,0)})).every(note=>note.startTick>=3840)).toBe(true);
   // A grace note before beat 2 sounds before it: the next beat after beat 2 is beat 3, not beat 2 itself.
   const grace=music([{frets:[0,1,2,3],grace:9}]).plan;
-  expect(frets(focusNotes('next',input(grace,{target:at(0,2)})))).toEqual([2]);
-  expect(frets(focusNotes('next',input(grace,{target:at(0,0)})))).toEqual([9]);
+  expect(frets(pickedNotes('next',input(grace,{target:at(0,2)})))).toEqual([2]);
+  expect(frets(pickedNotes('next',input(grace,{target:at(0,0)})))).toEqual([9]);
 });
 
 const state={ready:true,error:null},idle:Pick<ScheduledNotes,'tick'|'counting'|'loop'|'range'>={tick:null,counting:false,loop:null,range:null};

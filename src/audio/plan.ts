@@ -1,7 +1,7 @@
 import { midi, model, Settings } from '@coderline/alphatab';
 import '../tremolo-guard';
 import { buildScore, trackIdentity } from '../engine';
-import { captureNoteLinks, restoreNoteLinks } from '../editor/links';
+import { allNotes, captureNoteLinks, restoreNoteLinks } from '../editor/links';
 import type { ProjectView } from '../project';
 import type { BackingSettings, TrackInterpretation } from '../edit-types';
 import type { Articulation, MeasureOccurrence, PlanFermata, PlanMidiEvent, PlanNote, PlanTempo, PlaybackPlan } from './types';
@@ -29,18 +29,22 @@ function cloneWithLinks(score: model.Score) {
   restoreNoteLinks(copy, captureNoteLinks(score)); return copy;
 }
 
-// 1.8.4 multiplies negative whole-note enum values by the mark count instead of
-// dividing their whole-note multiplier. Normalize only the transient MIDI model.
+const needsSlapCarrier=(beat:model.Beat)=>beat.deadSlapped&&!beat.isEmpty&&!beat.notes.length&&beat.voice.bar.staff.tuning.length>0;
 export function prepareMidiScore(score: model.Score): model.Score {
   score = preparePitchedGpScore(score, settings);
   const original = beatsOf(score);
-  if (!original.some(b => b.duration < 0 && b.tremoloPicking)) return score;
+  const hasSlapCarrierGap=original.some(needsSlapCarrier);
+  if (!hasSlapCarrierGap && !original.some(b => b.duration < 0 && b.tremoloPicking)) return score;
   const copy = cloneWithLinks(score), byId = new Map(original.map(b => [b.id, b]));
+  let noteId=hasSlapCarrierGap?allNotes(copy).reduce((max,note)=>Math.max(max,note.id),0):0;
   for (const beat of beatsOf(copy)) {
+    // A native dead slap has no written notes. The public generator plays all
+    // open strings, and the playback plan needs one transient source for them.
+    if(needsSlapCarrier(beat))beat.addNote(Object.assign(new model.Note(),{id:++noteId,string:1,fret:0}));
     if (beat.duration >= 0 || !beat.tremoloPicking) continue;
     const source = byId.get(beat.id)!;
-    // Keep marks: public generation multiplies the picking tick interval by
-    // playbackDuration / wholeDuration, which restores the original multiplier.
+    // 1.8.4 multiplies negative duration enum values by the mark count. Use
+    // a whole note so playbackDuration / wholeDuration restores the multiplier.
     beat.duration = model.Duration.Whole;
     beat.overrideDisplayDuration = source.overrideDisplayDuration ?? (source.graceType === model.GraceType.BendGrace ? source.playbackDuration * 2 : source.displayDuration);
   }
@@ -171,9 +175,26 @@ export function fadeMixControllers(ramps: readonly FadeRamp[], automated: readon
   if (!added.length && !dropped.size) return [...automated];
   return [...automated.filter(e => !dropped.has(e)), ...added].map((e, index) => ({ e, index })).sort((a, b) => a.e.tick - b.e.tick || a.index - b.index).map(({ e }) => e);
 }
+function useChannelWhammy(generator:midi.MidiFileGenerator,handler:midi.IMidiFileHandler) {
+  // alphaTab sends the initial whammy both per note and on the channel.
+  // Native playback adds them, so the note wheel must start at its center.
+  const hooked=generator as unknown as {_generateNote(note:model.Note,...args:unknown[]):void};
+  const generateNote=hooked._generateNote.bind(generator),addNoteBend=handler.addNoteBend.bind(handler);
+  hooked._generateNote=(note,...args)=>{
+    const beat=note.beat,first=beat.notes[0];
+    if(note.hasBend||!beat.whammyBarPoints?.[0]?.value||first.hasBend||first.isTrill||
+      first.ornament!==model.NoteOrnament.None||beat.hasRasgueado||beat.isTremolo){generateNote(note,...args);return;}
+    handler.addNoteBend=(track,tick,channel,key)=>{
+      handler.addNoteBend=addNoteBend;
+      addNoteBend(track,tick,channel,key,8192);
+    };
+    try{generateNote(note,...args);}finally{handler.addNoteBend=addNoteBend;}
+  };
+}
 function generate(score: model.Score) {
   const events = new Collector(), generator = new midi.MidiFileGenerator(score, settings, events);
   preservePalmMuteDuration(generator);
+  useChannelWhammy(generator,events);
   const ramps = restoreVolumeAfterFades(generator, events); generator.generate();
   return { events, lookup: generator.tickLookup, restores: ramps };
 }
@@ -371,8 +392,26 @@ function buildWithIdentities(original: model.Score, generation: number, ids: str
   }));
   const performedBeats=buildPerformedBeats(score,complete.lookup,complete.events.shift,sliceExtent);
   resolvePrograms(score, complete.events);
-  const tempos = [...new Map(complete.events.tempos.map(t => [t.tick, t])).values()].sort((a, b) => a.tick - b.tick);
-  if (!tempos.length || tempos[0].tick !== 0) tempos.unshift({ tick: 0, bpm: score.tempo });
+  const generatedTempos = [...new Map(complete.events.tempos.map(t => [t.tick, t])).values()].sort((a, b) => a.tick - b.tick);
+  if (!generatedTempos.length || generatedTempos[0].tick !== 0) generatedTempos.unshift({ tick: 0, bpm: score.tempo });
+  const progressive = new Map<number, string>();
+  for (const { masterBar, start, end } of complete.lookup.masterBars) {
+    for (const [index, change] of masterBar.tempoAutomations.entries()) {
+      const tick = start + (end - start) * change.ratioPosition + complete.events.shift;
+      if (change.isLinear) progressive.set(tick, `${masterBar.index}:${index}`);
+      else progressive.delete(tick);
+    }
+  }
+  // Guitar Pro continues toward the destination mark when it revisits the
+  // same progressive instruction without playing another tempo in between.
+  const tempos = generatedTempos.filter((tempo, index) => {
+    const mark = progressive.get(tempo.tick), previous = generatedTempos[index - 1];
+    return !previous || mark === undefined || progressive.get(previous.tick) !== mark;
+  });
+  for (let index = 0; index + 1 < tempos.length; index++) {
+    const tempo = tempos[index], next = tempos[index + 1];
+    if (progressive.has(tempo.tick) && next.bpm !== tempo.bpm) tempo.rampEndBpm = next.bpm;
+  }
   const counts = new Map<number, number>();
   const occurrences: MeasureOccurrence[] = complete.lookup.masterBars.map(m => {
     const bar = m.masterBar.index, occurrence = counts.get(bar) ?? 0; counts.set(bar, occurrence + 1);
@@ -589,6 +628,10 @@ function checkPlaybackPlan(plan: PlaybackPlan) {
   let previous = -1;
   if (!plan.tempos.length || plan.tempos[0].tick !== 0) fail();
   for (const tempo of plan.tempos) { if (!validTime(tempo.tick) || tempo.tick <= previous || tempo.tick > plan.durationTick || !Number.isFinite(tempo.bpm) || tempo.bpm <= 0 || !Number.isFinite(60 / (tempo.bpm * 960))) fail(); previous = tempo.tick; }
+  for (const [index, tempo] of plan.tempos.entries()) {
+    const end = tempo.rampEndBpm;
+    if (end !== undefined && (!plan.tempos[index + 1] || !Number.isFinite(end) || end <= 0 || !Number.isFinite(60 / (end * 960)))) fail('tempo ramp');
+  }
   if (Object.hasOwn(plan, 'fermatas')) {
     if (!Array.isArray(plan.fermatas)) fail('fermatas');
     let priorEnd = 0;

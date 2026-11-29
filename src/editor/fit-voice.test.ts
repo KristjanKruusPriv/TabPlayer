@@ -191,6 +191,10 @@ it('the Trim hint counts only what the edit removes after the shortened note',()
 
 const declined:Array<[string,()=>ReturnType<typeof overfull>]>=[
   ['a dead note that Cut cannot split',()=>crossing(last=>{last.notes[0].isDead=true;})],
+  ['a pre-bend release that clipboard Cut can split',()=>crossing(last=>{
+    const note=last.notes[0];note.bendType=model.BendType.PrebendRelease;
+    note.addBendPoint(new model.BendPoint(0,4));note.addBendPoint(new model.BendPoint(60,0));
+  })],
   ['a grace note earlier in the bar',()=>overfull(voice=>{voice.beats.splice(2);voice.addBeat(beat(16,false,true));const dotted=beat(8);dotted.dots=1;voice.addBeat(dotted);voice.addBeat(beat(2));})],
   ['a tuplet earlier in the bar',()=>overfull(voice=>{voice.beats.splice(2);for(let i=0;i<3;i++)voice.addBeat(beat(8,true));voice.addBeat(beat(2));})],
 ];

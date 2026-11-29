@@ -652,7 +652,7 @@ describe('drum map files', () => {
     expect(onEdit).toHaveBeenCalledTimes(1);
     expect(onEdit.mock.calls[0][0].type).toBe('setTrackMix');
 
-    // Switch back with toggle ON -> setTrackMix + remapPercussion from test-kit back to gm (key 40 in test-kit -> GM snare 38/40? Wait: in test-kit, id 91 -> key 40, and under GM key 40 is electric snare 40).
+    // The layout and note changes are one edit. Key 40 on the test kit is electric snare in GM.
     onEdit.mockReset();
     rerender(
       <DrumMapPanel trackId="base/1" mix={{ ...base, drumMap: { preset: 'test-kit' } }} used={[91]} track={track} trackIndex={trackIndex} onEdit={onEdit} />,
@@ -660,8 +660,7 @@ describe('drum map files', () => {
     await user.click(toggle);
     expect(toggle).toBeChecked();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Drum map' }), 'gm');
-    await waitFor(() => expect(onEdit).toHaveBeenCalledTimes(2));
-    expect(onEdit.mock.calls[0][0]).toEqual({ type: 'setTrackMix', trackId: 'base/1', mix: base });
-    expect(onEdit.mock.calls[1][0]).toEqual({ type: 'remapPercussion', track: trackIndex, map: [[91, 40]] });
+    await waitFor(() => expect(onEdit).toHaveBeenCalledTimes(1));
+    expect(onEdit.mock.calls[0][0]).toEqual({ type: 'remapPercussion', track: trackIndex, map: [[91, 40]], drumMap: null });
   });
 });

@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tabplayer_plugin_protocol::control::{
-    ErrorCode, FrameError, HelperMessage, HostMessage, read_frame, write_frame,
+    ErrorCode, FrameError, HelperMessage, HostMessage, PluginKind, read_frame, write_frame,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -476,7 +476,7 @@ fn run_session(out: &Arc<ControlOut>, input: File, params: Params) -> i32 {
     // The audio thread starts before `Loaded` goes out, so its heartbeat is already moving when the app first looks.
     let gate = Arc::new(PauseGate::default());
     let stop = Arc::new(AtomicBool::new(false));
-    let audio_loop = AudioLoop {
+    let mut audio_loop = AudioLoop {
         ring,
         processor,
         input: Box::new(input_event),
@@ -487,14 +487,25 @@ fn run_session(out: &Arc<ControlOut>, input: File, params: Params) -> i32 {
         idle_timeout: audio::IDLE_TIMEOUT,
         pause_beat_limit: PAUSE_BEAT_LIMIT,
     };
+    let instrument = params.kind == PluginKind::Instrument;
+    let sample_rate = params.sample_rate;
+    let (primed, startup) = std::sync::mpsc::channel();
     let audio_out = out.clone();
     let audio_thread = std::thread::Builder::new()
         .name("audio".into())
         .spawn(move || {
-            winio::join_pro_audio();
             // The ring points into the mapping: it is dropped by `run`, before the mapping at the end of this closure.
             let mapping = mapping;
-            if catch_unwind(AssertUnwindSafe(|| audio::run(audio_loop))).is_err() {
+            if catch_unwind(AssertUnwindSafe(|| {
+                if instrument {
+                    audio::prime_instrument(audio_loop.processor.as_mut(), sample_rate);
+                }
+                winio::join_pro_audio();
+                let _ = primed.send(());
+                audio::run(audio_loop);
+            }))
+            .is_err()
+            {
                 audio_out.emit(HelperMessage::error(
                     ErrorCode::Internal,
                     "The plug-in host stopped unexpectedly.",
@@ -509,6 +520,12 @@ fn run_session(out: &Arc<ControlOut>, input: File, params: Params) -> i32 {
             CoreError::new(ErrorCode::Internal, "The audio thread could not start."),
         );
     };
+    if instrument && startup.recv().is_err() {
+        return failed(
+            out,
+            CoreError::new(ErrorCode::Internal, "The instrument could not start."),
+        );
+    }
 
     let loaded = HelperMessage::Loaded {
         protocol_version: tabplayer_plugin_protocol::limits::PROTOCOL_VERSION,

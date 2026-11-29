@@ -3,7 +3,7 @@ export type { EditCommand } from './edit-types';
 export interface BeatTarget { track: number; staff: number; bar: number; voice: number; beat: number }
 export type BaseDocument =
   | { kind: 'blank'; title: string; artist: string; tempo: number; tuning: number[]; measureCount: number }
-  | { kind: 'file'; filename: string; bytesBase64: string; sha256: string };
+  | { kind: 'file'; filename: string; bytesBase64: string; sha256: string; readGpTrillRates?: true; readGpBendHolds?: true; readGpPitchedNotes?: true };
 export interface AssetInfo { filename: string; mediaType: string; byteLength: number }
 export interface AssetCandidate { token:string; assetId:string; info:AssetInfo; durationMs?:number }
 /** A lock on a document. Only finalizing exists; password locks can add kinds later. */

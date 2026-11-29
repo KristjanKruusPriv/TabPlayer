@@ -89,7 +89,7 @@ describe('DrumRemapDialog', () => {
       mix: { gain: 1, pan: 0, mute: false, solo: false },
     });
 
-    // Now test toggle ON -> emits setTrackMix + remapPercussion translated from soundblind-powerkit -> gm.
+    // The layout and translated notes are one edit.
     onEdit.mockReset();
     onClose.mockReset();
     cleanup();
@@ -99,6 +99,7 @@ describe('DrumRemapDialog', () => {
         trackIndex={trackIndex}
         trackId="base/1"
         mix={{ gain: 1, pan: 0, mute: false, solo: false, drumMap: { preset: 'soundblind-powerkit' } }}
+        refusal="Edit refused by the document controller"
         onEdit={onEdit}
         onClose={onClose}
       />,
@@ -107,19 +108,21 @@ describe('DrumRemapDialog', () => {
     fireEvent.click(screen.getByLabelText('Update drum notes for the new mapping'));
     expect(screen.getByRole('status')).toHaveTextContent(/Track drum map will change · \d+ updated/);
 
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    onEdit.mockResolvedValueOnce(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Edit refused by the document controller');
+    expect(onClose).not.toHaveBeenCalled();
+    onEdit.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
-    expect(onEdit).toHaveBeenCalledTimes(2);
-    expect(onEdit.mock.calls[0][0]).toEqual({
-      type: 'setTrackMix',
-      trackId: 'base/1',
-      mix: { gain: 1, pan: 0, mute: false, solo: false },
-    });
-    expect(onEdit.mock.calls[1][0]).toMatchObject({
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    expect(onEdit.mock.calls[0][0]).toMatchObject({
       type: 'remapPercussion',
       track: trackIndex,
+      drumMap: null,
     });
-    const remapMap = (onEdit.mock.calls[1][0] as { map: [number, number | null][] }).map;
+    const remapMap = (onEdit.mock.calls[0][0] as { map: [number, number | null][] }).map;
     // In soundblind-powerkit, High Floor Tom (43) outputs key 42 -> under GM, key 42 is Closed Hi-Hat (42).
     expect(remapMap).toContainEqual([43, 42]);
 

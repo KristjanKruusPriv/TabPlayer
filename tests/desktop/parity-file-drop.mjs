@@ -32,7 +32,7 @@ import {clickWorkspaceCommand,clickWorkstationButton,waitForWorkspaceIdle} from 
 import {assertLibraryFixtureHashes,libraryDirectory} from './library-fixture.mjs';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
-const helper='tests/desktop/drop-score-files.ps1',helperHash='6b0ed0c577d119b297e2f29b783953379bd57cb36a5fda54f3e9381db0d3a704';
+const helper='tests/desktop/drop-score-files.ps1',helperHash='de095d60710d2b5c38e32acdc60adbb9b24b0e98e01c019cfce8df7c25068292';
 const pathKey=path=>resolve(path.replace(/^\\\\\?\\/,'')).toLowerCase();
 const samePath=(a,b)=>typeof a==='string'&&typeof b==='string'&&pathKey(a)===pathKey(b);
 const projectView=project=>({...structuredClone(project),assets:Object.fromEntries(Object.entries(project.assets).map(([id,asset])=>[id,{filename:asset.filename,mediaType:asset.mediaType,byteLength:Buffer.from(asset.bytesBase64,'base64').length}]))});
@@ -77,7 +77,7 @@ export async function runFileDropAcceptance({execute=false,statePath,replayConsu
   assert.ok(relative(libraryDirectory,state.workDirectory).startsWith('file-library-')&&!relative(libraryDirectory,state.workDirectory).startsWith('..'));
   assertLibraryFixtureHashes(state);assert.equal(hash(readFileSync(helper)),helperHash);
   const executable=realpathSync(resolve(directory,'tabplayer.exe'));
-  const result={status:'running',actualOSDropAcceptance:false,statePath,stateSha256,authorCheckpoint:state.authorCheckpoint,executable,executableSha256:hash(readFileSync(executable)),helperSha256:helperHash,sourceHashes:Object.fromEntries(['src/main.tsx','src/workspace/WorkspaceLibrary.ts','src/workspace/WorkspaceController.ts','src-tauri/src/lib.rs','src-tauri/src/file_library/commands.rs'].map(path=>[path,hash(readFileSync(path))])),steps:[],groups:[],pending:['Real OS drops during export and a session transition.','macOS/Linux drop and reveal behavior.','No public observer exists for the native candidate registry; exact tab counts and optional one-time token rejection do not inspect that registry.'],limits:['Actual native OLE source and Tauri callback proof only; no Explorer/manual mouse drag claim. The source is a helper-owned window with an injected primary-button press and pointer path, so it exercises the same OLE drag loop but not a person dragging from another application.','No audio, long score, screenshot or recovery lifecycle acceptance.']};
+  const result={status:'running',actualOSDropAcceptance:false,statePath,stateSha256,authorCheckpoint:state.authorCheckpoint,executable,executableSha256:hash(readFileSync(executable)),helperSha256:helperHash,sourceHashes:Object.fromEntries(['src/main.tsx','src/App.tsx','src/export/useExportCoordinator.ts','src/workspace/WorkspaceLibrary.ts','src/workspace/WorkspaceController.ts','src-tauri/src/lib.rs','src-tauri/src/file_library/commands.rs'].map(path=>[path,hash(readFileSync(path))])),steps:[],groups:[],pending:['Explorer delivery.','macOS/Linux drop and reveal behavior.','No public observer exists for the native candidate registry; exact tab counts and optional one-time token rejection do not inspect that registry.'],limits:['Actual native OLE source and Tauri callback proof only; no Explorer/manual mouse drag claim. The source is a helper-owned window with an injected primary-button press and pointer path, so it exercises the same OLE drag loop but not a person dragging from another application.','The export test holds the native MIDI response open in the WebView after the file is written.','The close test sends WM_CLOSE and holds the native prompt request until the first drop arrives.','No audio, long score, screenshot or recovery lifecycle acceptance.']};
   let identity=null,browser=null,page=null,listenerInstalled=false;
   const errors=[],step=(name,value)=>{result.steps.push({name,atUnixMs:Date.now(),value});return value;};
   const ps=(command,extra={})=>execFileSync('powershell.exe',['-NoProfile','-Command',command],{encoding:'utf8',windowsHide:true,timeout:20000,env:{...process.env,...extra,DROP_OWNED_PID:identity?String(identity.pid):'',DROP_OWNED_EXE:executable,DROP_OWNED_START:identity?.startTicks??''}}).trim();
@@ -90,6 +90,22 @@ export async function runFileDropAcceptance({execute=false,statePath,replayConsu
   const workspace=()=>invoke('workspace_snapshot'),record=id=>readDocumentRecord(page,id);
   const idle=()=>waitForWorkspaceIdle(page,{timeout:25000});
   const dialog=()=>page.getByRole('dialog',{name:'Library',exact:true});
+  async function holdCommand(command,beforeRequest) {
+    await page.evaluate(({command,beforeRequest})=>{
+      const url=window.__TAURI_INTERNALS__.convertFileSrc(command,'ipc'),fetchNative=window.fetch;
+      const probe={ready:false,ok:false,restore:null};
+      const gate=new Promise(resolve=>{probe.restore=()=>{window.fetch=fetchNative;delete window.__ownedDropCommand;resolve();};});
+      window.__ownedDropCommand=probe;
+      window.fetch=async(request,init)=>{
+        if(request!==url||init?.method!=='POST')return fetchNative(request,init);
+        if(beforeRequest){probe.ready=true;await gate;}
+        const response=await fetchNative(request,init);
+        if(!beforeRequest){probe.ok=response.ok&&response.headers.get('Tauri-Response')==='ok';probe.ready=true;await gate;}
+        return response;
+      };
+    },{command,beforeRequest});
+  }
+  const releaseCommand=()=>page.evaluate(()=>window.__ownedDropCommand?.restore());
   async function poll(action,predicate,label,timeout=25000){const end=Date.now()+timeout;let value;do{value=await action();if(predicate(value))return value;await new Promise(resolve=>setTimeout(resolve,50));}while(Date.now()<end);throw Error(`${label}: ${JSON.stringify(value)}`);}
   async function checkpoint(source){return poll(async()=>{try{const bytes=readFileSync(resolve(result.nativeDirectory,'recovery-v1/manifest.json')),manifest=JSON.parse(bytes);assert.equal(manifest.lifecycle,'running');const payload=readFileSync(resolve(result.nativeDirectory,`recovery-v1/checkpoint-${manifest.current.generation}.json`));assert.equal(hash(payload),manifest.current.sha256);const envelope=JSON.parse(payload);assert.equal(envelope.epoch,manifest.epoch);assert.equal(envelope.generation,manifest.current.generation);assert.equal(hash(readFileSync(resolve(result.nativeDirectory,'recovery-v1/manifest.json'))),hash(bytes));const document=envelope.documents.find(item=>item.documentId===source.documentId);if(document?.revision!==source.revision)return null;return {manifest,document,payloadSha256:hash(payload)};}catch{return null;}},value=>value?.document?.session.cursor===1,'Exact source history acknowledged on disk');}
   async function closeLibrary(){await dialog().getByRole('button',{name:'Close',exact:true}).click();await dialog().waitFor({state:'hidden'});await idle();}
@@ -111,7 +127,8 @@ export async function runFileDropAcceptance({execute=false,statePath,replayConsu
   try{
     await new Promise((accept,reject)=>{const server=createServer();server.once('error',reject);server.listen(9223,'127.0.0.1',()=>server.close(error=>error?reject(error):accept()));});
     result.nativeDirectory=mkdtempSync(resolve(state.workDirectory,'drop-native-'));const profilesBefore=new Set(readdirSync(directory).filter(name=>/^profile-\d+$/.test(name)));
-    const pid=launch({TABPLAYER_TEST_SESSION_DIR:result.nativeDirectory,TABPLAYER_TEST_OPEN:state.sourcePath});
+    const exportPath=resolve(result.nativeDirectory,'active-export.mid');
+    const pid=launch({TABPLAYER_TEST_SESSION_DIR:result.nativeDirectory,TABPLAYER_TEST_OPEN:state.sourcePath,TABPLAYER_TEST_EXPORT:exportPath});
     identity=JSON.parse(ps(`$p=Get-Process -Id ${pid} -ErrorAction Stop;if(-not [string]::Equals($p.Path,$env:DROP_OWNED_EXE,[StringComparison]::OrdinalIgnoreCase)){throw 'Unexpected drop executable'};@{pid=$p.Id;path=$p.Path;startTicks=$p.StartTime.ToUniversalTime().Ticks.ToString();hwnd=$p.MainWindowHandle.ToInt64().ToString()}|ConvertTo-Json -Compress`));assert.equal(identity.pid,pid);assert.match(identity.startTicks,/^[1-9][0-9]+$/);
     // HWND can be created after Start-Process; capture it once before any boundary.
     identity=await poll(async()=>inspect(),value=>value&&value.hwnd!=='0','Owned main HWND');owned();result.identity=identity;browser=await connect();owned();page=browser.contexts()[0].pages()[0];assert.ok(page);page.setDefaultTimeout(25000);page.on('pageerror',error=>errors.push(error.message));await page.locator('.app-shell').waitFor();
@@ -129,7 +146,77 @@ export async function runFileDropAcceptance({execute=false,statePath,replayConsu
     const file=page.locator('summary').filter({hasText:/^File$/});if(!await file.evaluate(node=>node.parentElement.open))await file.click();await page.getByRole('button',{name:'Library',exact:true}).click();await dialog().waitFor();assert.equal(await page.locator('.app-shell').getAttribute('aria-busy'),'true');
     const held=await workspace(),heldRecords=await Promise.all(held.documents.map(item=>record(item.documentId)));const busy=await drop([state.folderOther],dialog());
     const rejected=page.locator('.session-error[role="alert"]').filter({hasText:'Finish the current Library operation before dropping scores.'});await rejected.waitFor({state:'visible',timeout:5000});assert.equal(await dialog().isVisible(),true);assert.deepEqual(await workspace(),held);for(const original of heldRecords)assert.deepEqual(await record(original.documentId),original);const rejectionText=await rejected.innerText();await closeLibrary();assert.deepEqual(await workspace(),held);assert.deepEqual(await record(sourceId),source);assert.deepEqual((await checkpoint(source)).document.session,acknowledged.document.session);assert.deepEqual(errors,[]);
-    result.groups.push({name:'actual-OLE-drop-with-Library-lease',status:'passed',...busy,message:rejectionText,workspace:held,leaseReleased:true});assertLibraryFixtureHashes(state);assert.equal(hash(readFileSync(statePath)),stateSha256);result.status='passed';result.actualOSDropAcceptance=true;return result;
+    result.groups.push({name:'actual-OLE-drop-with-Library-lease',status:'passed',...busy,message:rejectionText,workspace:held,leaseReleased:true});
+
+    // Let native MIDI publication finish, then hold only its IPC response so the real export stays pending in the app.
+    await holdCommand('export_midi',false);
+    let exportingDrop,exportRefusal;
+    const exportDialog=page.getByRole('dialog',{name:'Export score',exact:true});
+    try{
+      await clickWorkspaceCommand(page,'Export score',{waitForIdle:false});
+      await exportDialog.getByLabel('Export format').selectOption('midi');
+      await exportDialog.getByRole('button',{name:'Export',exact:true}).click();
+      await page.waitForFunction(()=>window.__ownedDropCommand.ready);
+      assert.equal(await page.evaluate(()=>window.__ownedDropCommand.ok),true);
+      assert.equal(await page.locator('.app-shell').getAttribute('aria-busy'),'true');
+      exportingDrop=await drop([state.folderOther],exportDialog);
+      const refusal=page.locator('.session-error[role="alert"]').filter({hasText:'Finish or cancel the current editor operation before changing documents.'});
+      await refusal.waitFor({state:'visible',timeout:5000});
+      exportRefusal=await refusal.innerText();
+      assert.equal(await exportDialog.isVisible(),true);
+      assert.deepEqual(await workspace(),held);
+    }finally{await releaseCommand();}
+    await exportDialog.waitFor({state:'hidden'});await idle();
+    const midi=readFileSync(exportPath);
+    assert.equal(midi.subarray(0,4).toString(),'MThd');assert.equal(midi.readUInt16BE(12),960);
+    assert.deepEqual(await workspace(),held);
+    for(const original of heldRecords)assert.deepEqual(await record(original.documentId),original);
+    assert.deepEqual((await checkpoint(source)).document.session,acknowledged.document.session);
+    assert.deepEqual(errors,[]);
+    result.groups.push({name:'actual-OLE-drop-with-MIDI-export-pending',status:'passed',...exportingDrop,message:exportRefusal,exportPath,exportSha256:hash(midi),workspace:held,leaseReleased:true});
+
+    const gpFixture=readFileSync('src/interchange/fixtures/fermata-visible-120.gp8.gp');
+    const gpPath=resolve(result.nativeDirectory,'drop-after-cancel.gp');
+    writeFileSync(gpPath,gpFixture,{flag:'wx'});
+    const windowHelper=(name,...options)=>{
+      owned();
+      return execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-File',resolve('tests/desktop',name),
+        '-AppProcessId',String(identity.pid),'-AppExecutable',executable,'-AppStartTicks',identity.startTicks,...options],
+      {encoding:'utf8',windowsHide:true,timeout:15000}).trim();
+    };
+    const closeRefusal=page.locator('.session-error[role="alert"]').filter({hasText:'Dropped scores were not opened. Finish startup or the current workspace operation, then drop them again.'});
+    let request,decision,closingDrop,closingMessage;
+    await holdCommand('plugin:dialog|message',true);
+    try{
+      request=windowHelper('post-window-close.ps1');
+      assert.match(request,/Owned WM_CLOSE posted/);
+      await page.waitForFunction(()=>window.__ownedDropCommand.ready);
+      assert.equal(await page.locator('.app-shell').getAttribute('aria-busy'),'true');
+      closingDrop=await drop([gpPath],page.locator('.score-workspace'));
+      await closeRefusal.waitFor({state:'visible',timeout:5000});
+      closingMessage=await closeRefusal.innerText();
+      assert.deepEqual(await workspace(),held);
+    }finally{
+      await releaseCommand();
+      if(request)decision=windowHelper('answer-unsaved-dialog.ps1','-Decision','Cancel');
+    }
+    assert.match(decision,/Owned Unsaved score dialog answered: Cancel/);
+    await idle();
+    assert.deepEqual(await workspace(),held);
+    for(const original of heldRecords)assert.deepEqual(await record(original.documentId),original);
+    const resumedDrop=await drop([gpPath],page.locator('.score-workspace'));
+    const afterClose=await poll(workspace,value=>value.documents.length===held.documents.length+1,'GP file opened after cancelling close');
+    await idle();
+    for(const original of heldRecords)assert.deepEqual(await record(original.documentId),original);
+    const openedAfterClose=afterClose.documents.find(item=>!held.documents.some(old=>old.documentId===item.documentId));
+    const reopened=await record(openedAfterClose.documentId),gpBase=reopened.snapshot.project.base;
+    assert.equal(gpBase.kind,'file');assert.ok(samePath(gpBase.filename,gpPath));assert.equal(gpBase.sha256,hash(gpFixture));
+    assert.equal(hash(readFileSync(gpPath)),hash(gpFixture));
+    assert.deepEqual((await checkpoint(source)).document.session,acknowledged.document.session);
+    assert.deepEqual(errors,[]);
+    await closeRefusal.waitFor({state:'hidden',timeout:5000});
+    result.groups.push({name:'actual-OLE-drop-during-window-close-and-after-cancel',status:'passed',request,decision,closingDrop,closingMessage,resumedDrop,opened:gpBase.filename,sourcePreserved:true});
+    assertLibraryFixtureHashes(state);assert.equal(hash(readFileSync(statePath)),stateSha256);result.status='passed';result.actualOSDropAcceptance=true;return result;
   }catch(error){result.status=error instanceof NeedsForegroundError?'needs-foreground':'failed';step(result.status==='failed'?'Failure':'Needs foreground',{error:String(error),pageErrors:errors});error.fileDropResult=result;throw error;}
   finally{
     try{if(identity&&inspect()){owned();try{if(listenerInstalled&&page&&!page.isClosed()){await page.evaluate(async()=>{const probe=window.__ownedFileDropProbe;window.__TAURI_EVENT_PLUGIN_INTERNALS__.unregisterListener('score-files-dropped',probe.id);await window.__TAURI_INTERNALS__.invoke('plugin:event|unlisten',{event:'score-files-dropped',eventId:probe.id});delete window.__ownedFileDropProbe;});}}finally{owned();step('Exact owned diagnostic cleanup',ps(`${ownedCheck}if($null -eq $p){throw 'Owned app exited'};Stop-Process -Id $p.Id;$null=$p.WaitForExit(5000);'Captured drop instance terminated'`));}}}

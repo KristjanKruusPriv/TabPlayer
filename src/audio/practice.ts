@@ -1,5 +1,7 @@
 import { CLICK_SOUNDS,type ClickSound,type PracticeSettings } from './practice-types';
 import type { PracticeNotice } from './types';
+import type {PlanTempo} from './types';
+import {bpmInTempo} from './fermata';
 import type { MessageKey } from '../i18n';
 
 /** The checks a person can fail by typing in the Practice settings. The message is the English source; the panel shows `practice.error_<code>`. */
@@ -27,9 +29,13 @@ export class PracticeError extends Error {
 /** The slowest and fastest authored tempo (BPM) a score plays at, which decide how far a fixed tempo stretches its backing. Mirrors `AuthoredTempos` in `practice.rs`. */
 export interface AuthoredTempos {min:number;max:number}
 /** The tempos that govern some tick of the played range (the first always does). */
-export function authoredTemposOf(plan:{tempos:{tick:number;bpm:number}[];durationTick:number;playbackEndTick?:number}):AuthoredTempos {
+export function authoredTemposOf(plan:{tempos:PlanTempo[];durationTick:number;playbackEndTick?:number}):AuthoredTempos {
   const end=plan.playbackEndTick??plan.durationTick;let min=Infinity,max=0;
-  plan.tempos.forEach((tempo,index)=>{if(index===0||tempo.tick<end){min=Math.min(min,tempo.bpm);max=Math.max(max,tempo.bpm);}});
+  plan.tempos.forEach((tempo,index)=>{
+    if(index!==0&&tempo.tick>=end)return;
+    const next=plan.tempos[index+1],last=bpmInTempo(tempo,next,Math.min(end,next?.tick??end));
+    min=Math.min(min,tempo.bpm,last);max=Math.max(max,tempo.bpm,last);
+  });
   return {min,max};
 }
 const tenth=(value:number,up:boolean)=>(up?Math.ceil(value*10-1e-6):Math.floor(value*10+1e-6))/10;

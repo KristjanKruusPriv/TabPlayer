@@ -21,6 +21,19 @@ function build(partial=true) {
 }
 const fretboard=(score:model.Score,entry=false)=>render(<InstrumentView score={score} track={0} staff={0} notes={[]} entry={entry?{target,busy:false,onEdit:vi.fn()}:undefined}/>);
 
+it('marks sounding scale roots and writes the shown fret with full and partial capos',()=>{
+  const score=build(),onEdit=vi.fn();
+  score.tracks[0].staves[0].transpositionPitch=-3;
+  const scaleOverlay={label:'C Major',root:0,pitchClasses:new Set([0,2,4,5,7,9,11])};
+  const {container}=render(<InstrumentView score={score} track={0} staff={0} notes={[]} scaleOverlay={scaleOverlay} entry={{target,busy:false,onEdit}}/>);
+  expect(container.querySelector('[data-string="1"][data-fret="0"][data-scale="root"]')).toBeInTheDocument();
+  expect(container.querySelector('[data-string="6"][data-fret="3"][data-scale="root"]')).toBeInTheDocument();
+  const root=screen.getByRole('button',{name:'String 1, fret 0 (C3)'});
+  expect(root).toHaveAccessibleDescription('Scale root');
+  fireEvent.click(root);
+  expect(onEdit).toHaveBeenCalledWith({type:'setNote',target,string:1,fret:0},{string:1,fret:0});
+});
+
 it('names each open string and the entry targets with the capo that acts on that string',()=>{
   fretboard(build(),true);
   expect(screen.getByText(/Partial capo 5 on strings 1, 2, 3 · fret numbers on those strings relative to it/)).toBeInTheDocument();

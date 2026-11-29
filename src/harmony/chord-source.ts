@@ -2,7 +2,8 @@ import { model } from '@coderline/alphatab';
 import type { HarmonyChord } from '../editor/harmony-types';
 import { chordTones,formatChordName } from './chords';
 
-const sources=new WeakMap<model.Chord,HarmonyChord>();
+export type GpChordTheory=ReadonlyArray<{name:'KeyNote'|'BassNote'|'Degree';attributes:Readonly<Record<string,string>>}>;
+const sources=new WeakMap<model.Chord,HarmonyChord&{gpTheory?:GpChordTheory}>();
 const integer=(value:number,min:number,max:number)=>Number.isInteger(value)&&value>=min&&value<=max;
 const pc=(value:number)=>((value%12)+12)%12;
 const exact=(value:object,keys:string[])=>value!==null&&typeof value==='object'&&Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
@@ -36,8 +37,13 @@ export function getHarmonyChord(chord:model.Chord):HarmonyChord {
   if(value.nameMode==='theory'&&!matchesContext(chord,value)){value.nameMode='manual';value.recipe=null;}return value;
 }
 /** Record authored metadata after assigning the public shape. This does not edit it. */
-export function setHarmonyChordSource(chord:model.Chord,value:HarmonyChord):void {
-  validateHarmonyChord(value);sources.set(chord,structuredClone(value));
+export function setHarmonyChordSource(chord:model.Chord,value:HarmonyChord,gpTheory?:GpChordTheory):void {
+  validateHarmonyChord(value);sources.set(chord,structuredClone({...value,gpTheory}));
+}
+/** Native theory is passive and follows its original chord name and shape. */
+export function getGpChordTheory(chord:model.Chord):GpChordTheory|undefined {
+  const source=sources.get(chord);
+  if(source?.gpTheory&&source.name===chord.name&&source.frets.length===chord.strings.length&&source.frets.every((fret,index)=>fret===chord.strings[index]))return source.gpTheory;
 }
 /** Explicit clones with new chord IDs retain raw provenance, even in stale contexts. */
 export function copyHarmonyChord(source:model.Chord,destination:model.Chord):void {

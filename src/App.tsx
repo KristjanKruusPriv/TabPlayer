@@ -34,7 +34,7 @@ import { ContextMenu, Segmented, isEditableContextTarget, type ContextMenuItem }
 import { AmpGlyph,ExportGlyph,FretboardGlyph,MarkGlyph,MixerGlyph,NoteEntryGlyph,PaletteGlyph,PanelBottomGlyph,PanelRightGlyph,PracticeGlyph,RedoGlyph,ScoreGlyph,UndoGlyph } from './shell/glyphs';
 import { InterpretationPanel } from './audio/InterpretationPanel';
 import { MidiOutPanel } from './audio/MidiOutPanel';
-import { usedDrumSounds } from './audio/drum-map';
+import { mapArticulationId,usedDrumSounds } from './audio/drum-map';
 import { nativeMidiOut } from './audio/midi-out';
 import { readMidiOutDelay } from './audio/midi-out-preferences';
 import { CabinetNotices } from './audio/CabinetNotices';
@@ -57,7 +57,11 @@ import { makeEmbeddedWaveformSource } from './audio/backing-waveform-bridge';
 import type { BackingWaveformProps,NativeBackingWaveformBridge,WaveformSourceInput } from './audio/backing-waveform-types';
 import type { BackingCandidate,NativeAudioBridge } from './audio/bridge';
 import type { ExportNativeBridge } from './export/bridge';
-import type { NativeBridge } from './bridge';
+import { exportClipboardMidi } from './export/midi';
+import { exportAsciiTab } from './export/ascii-tab';
+import { readMidiClipboardPhrase } from './editor/midi-clipboard';
+import { hasAsciiTab,parseAsciiTab } from './interchange/ascii-tab';
+import { isGuitarProFocusRefusal,type NativeBridge } from './bridge';
 import type { DocumentViewState } from './workspace/types';
 import { trackIdentity } from './engine';
 import { ExportDialog } from './export/ExportDialog';
@@ -99,8 +103,11 @@ import { findScoreErrors,readScoreErrorDisplay,writeScoreErrorDisplay } from './
 import { currentPreferenceSettingsProblem,subscribeNativePreferences,subscribePreferenceSettingsProblem,syncNativePreferences } from './workspace/native-preferences';
 import { withShortening } from './editor/fit-shorten';
 import { editAudition,readAuditionWhileEditing,tuningAudition,writeAuditionWhileEditing,type TuningAudition } from './audio/audition';
-import { musicClipSelection,scoreFromMusicClip } from './editor/clipboard-source';
-import type { ClipboardMode,PasteOptions } from './editor/clipboard-types';
+import { clipboardWrittenVoices,makeMusicClip,musicClipSelection,scoreFromMusicClip } from './editor/clipboard-source';
+import { captureGuitarProAllTracks,guitarProCopyScore,guitarProSourceLayoutTemplate,guitarProSourceTempo,readGuitarProAllTracks,readGuitarProStaffPaste } from './editor/gp8-clipboard';
+import { getPartialCapo } from './editor/partial-capo';
+import { scoreBarTempos } from './editor/tempo-automations';
+import type { ClipboardMode,GuitarProPasteFilters,PasteOptions } from './editor/clipboard-types';
 import { PracticePanel } from './audio/PracticePanel';
 import { TunerPanel } from './audio/TunerPanel';
 import { LineInPanel,useLineInRunning } from './audio/LineInPanel';
@@ -122,18 +129,22 @@ import type { SystemSpan } from './engraving/system-gaps';
 import { barScaleOf,sourceWeight,withBarScale } from './engraving/bar-widths';
 import { TrackDisplayControls } from './engraving/TrackDisplayControls';
 import { drumTabModes,projectEngraving } from './engraving/projection';
+import { drumTabNumber } from './engraving/drum-tab';
 import { stepDrumTabNote } from './engraving/drum-tab-cursor';
 import { drumTabLeftOff } from './engraving/drum-tab-status';
+import { percussionChoices } from './editor/percussion-catalog';
 import { followProjection,type ProjectionBasis } from './engraving/follow';
 import { engravingRenderKey } from './engraving/system-gaps';
 import { effectivePageLayout } from './engraving/page';
 import { resolveVisibleTracks,type TrackView } from './engraving/view';
-import { isPhysicalPageLayout,resolveScoreDisplay,type ScoreDisplayPreferences } from './engraving/screen-view';
-import { gridTicks,moveRangeEnd } from './editor/range-edge';
-import { acceptsOnlyWholeBeats,cutLyricWordsLost,eraseCommandFor } from './editor/range-cut';
+import { resolveScoreDisplay,type ScoreDisplayPreferences } from './engraving/screen-view';
+import { gridTicks,moveRangeEdge } from './editor/range-edge';
+import { rangeCutsBeat } from './editor/clipboard-subdivide';
+import { acceptsOnlyWholeBeats,cutCommandFor,cutLyricWordsLost,eraseCommandFor,noteEditCommandFor } from './editor/range-cut';
 import { defaultPrintLayout } from './document-settings';
 import { HarmonyChordDialog } from './harmony/HarmonyChordDialog';
 import { ScaleToolPanel } from './harmony/ScaleToolPanel';
+import type { ScaleOverlay } from './editor/harmony-types';
 import { getHarmonyChord } from './harmony/chord-source';
 import { readHarmonyLibrary,putHarmonyLibraryEntry,removeHarmonyLibraryEntry } from './harmony/library';
 import type { HarmonyAudition,HarmonyLibrary } from './editor/harmony-types';
@@ -168,7 +179,7 @@ const textEntry=(target:EventTarget)=>target instanceof HTMLElement&&(['INPUT','
 
 export interface AppProps {
   controller:DocumentController;audioBridge:NativeAudioBridge;waveformBridge:NativeBackingWaveformBridge;exportBridge:ExportNativeBridge;
-  documentBridge:Pick<NativeBridge,'confirmExport'|'exportGp'|'readBackingAsset'>;
+  documentBridge:Pick<NativeBridge,'confirmExport'|'exportGp'|'readBackingAsset'|'copyMidiFile'|'readMidiClipboard'|'clipboardSequence'|'readClipboardText'|'writeClipboardText'|'guitarProCopySequence'|'readGuitarProPhrase'|'copyToGuitarPro'|'readGuitarProTempo'|'chooseGuitarProSourceLayout'>;
   documentView:DocumentViewState;onViewChange:(view:DocumentViewState)=>void;clipboard:ClipboardStore;
   workspaceBusy:boolean;workspaceError:string|null;beginEditorOperation:()=>()=>void;
   onNew:()=>Promise<boolean>;onOpen:()=>Promise<boolean>;onImportConverted?:(name:string,bytes:Uint8Array)=>Promise<boolean>;onClose:()=>Promise<boolean>;onCloseAll:()=>Promise<boolean>;
@@ -224,7 +235,11 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
   }, [state.documentId, controller]);
   const [selection,setSelection]=useState<BeatTarget>(documentView.target);
   const [musicSelection,setMusicSelection]=useState<MusicSelection|null>(null),rangeAnchor=useRef<BeatTarget|null>(null);
-  const [clipboardVersion,setClipboardVersion]=useState(0),[clipboardError,setClipboardError]=useState<string|null>(null),[properties,setProperties]=useState<PropertiesRequest|null>(null);
+  const [clipboardVersion,setClipboardVersion]=useState(0),[clipboardError,setClipboardError]=useState<string|{message:string;sequence:number;special?:GuitarProPasteFilters;source?:Uint8Array}|null>(null),[properties,setProperties]=useState<PropertiesRequest|null>(null);
+  const [guitarProCopyStatus,setGuitarProCopyStatus]=useState<'copying'|'ready'|null>(null);
+  const [guitarProPasteFilters,setGuitarProPasteFilters]=useState<GuitarProPasteFilters|null>(null);
+  const [guitarProCopyFilters,setGuitarProCopyFilters]=useState<GuitarProPasteFilters|null>(null);
+  const clipboardRecovery=typeof clipboardError==='object'?clipboardError:null;
   const [inputPrefs,setInputPrefs]=useInputPreferences(),entryDuration=useRef<EntryDuration|null>(null),[inputNotice,setInputNotice]=useState<{text:string;at:string}|null>(null);
   // Note entry on the score: a viewer mode, off at start. `entryNear` is the written pitch letters are entered near.
   const [noteEntryOn,setNoteEntryOn]=useState(false),entryNear=useRef(64);
@@ -345,9 +360,10 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
   };
   const hideDock=()=>{setDockVisible(false);viewMenu.current?.querySelector('summary')?.focus();};
   const [harmonyOpen,setHarmonyOpen]=useState(false),[scaleOpen,setScaleOpen]=useState(false),[libraryLoading,setLibraryLoading]=useState(false),[libraryError,setLibraryError]=useState<string|null>(null);
+  const [scaleOverlay,setScaleOverlay]=useState<ScaleOverlay>();
   const [library,setLibrary]=useState<HarmonyLibrary>({format:'TabPlayerHarmonyLibrary',version:1,entries:[]});
   const libraryRevision=useRef(0);
-  useEffect(()=>{setHarmonyOpen(false);setScaleOpen(false);setAddTrackOpen(false);setTempoBar(null);setDrumRemapOpen(false);},[state.documentEpoch]);
+  useEffect(()=>{setHarmonyOpen(false);setScaleOpen(false);setScaleOverlay(undefined);setAddTrackOpen(false);setTempoBar(null);setDrumRemapOpen(false);},[state.documentEpoch]);
   useEffect(()=>{
     if(!harmonyOpen)return;let active=true;const revision=++libraryRevision.current;setLibraryLoading(true);setLibraryError(null);
     void readHarmonyLibrary().then(value=>{if(active&&revision===libraryRevision.current)setLibrary(value);}).catch(error=>{if(active&&revision===libraryRevision.current)setLibraryError(t('app.chord_library_error',{error:error instanceof Error?error.message:String(error)}));}).finally(()=>{if(active&&revision===libraryRevision.current)setLibraryLoading(false);});
@@ -358,6 +374,7 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
   /** True while a two-digit fret is being joined (write, undo, write): the score is drawn once, when it is done. */
   const [drawHold,setDrawHold]=useState(false);
   const fretRun=useRef<{text:string;at:number;wrote:boolean;documentId:string;revision:number;edits:number;command:string;target:BeatTarget;string:number;entryBefore:EntryDuration|null}|null>(null);
+  const drumRun=useRef<{text:string;at:number;revision:number}|null>(null);
   const pendingTimer=useRef<ReturnType<typeof setTimeout>|null>(null);
   /** Ends the wait for a second digit once the clock (Date.now, the one the join and the entry queue are judged by) has reached `end`. The timer only wakes this up: a timer that fires early, or a clock that has not moved, waits for the rest instead of closing the window on its own count of real time. */
   const closePendingWindowAt=(end:number)=>{
@@ -365,11 +382,11 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       const left=end-Date.now();
       // More than a whole window left means the clock stepped backwards: close now instead of waiting it out.
       if(left>0&&left<=FRET_DIGIT_WINDOW_MS){closePendingWindowAt(end);return;}
-      pendingTimer.current=null;fretRun.current=null;setPendingFret(null);
+      pendingTimer.current=null;fretRun.current=null;drumRun.current=null;setPendingFret(null);
     },Math.max(1,end-Date.now()));
   };
   /** Ends the digit window: the hint goes, and the next digit starts a new fret. */
-  const endPending=()=>{if(pendingTimer.current!==null){clearTimeout(pendingTimer.current);pendingTimer.current=null;}fretRun.current=null;setPendingFret(null);};
+  const endPending=()=>{if(pendingTimer.current!==null){clearTimeout(pendingTimer.current);pendingTimer.current=null;}fretRun.current=null;drumRun.current=null;setPendingFret(null);};
   useEffect(()=>()=>{if(pendingTimer.current!==null)clearTimeout(pendingTimer.current);},[]);
   const target=repairSelection(state.score,selection);
   const gapBar=selectedGapBar(musicSelection,target.bar);
@@ -401,7 +418,13 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
   },[state.settings.page,state.settings.print,t]),page=pageState.page;
   useEffect(()=>{if(player)void player.loadDocument(state.snapshot.project,state,target.track,state.documentEpoch,playbackResumeEpoch);},[player,state.snapshot.project,state.score,state.settings,state.embeddedBacking,target.track,state.documentEpoch,playbackResumeEpoch]);
   const location=describeSelection(state.score,target);
+  const selectionGrid=()=>{
+    const step=entryDuration.current??{duration:location.beat?.duration??4,dots:location.beat?.dots??0};
+    return gridTicks(step.duration,step.dots);
+  };
   const indexed=location.staff.isPercussion||!location.staff.tuning.length;
+  const drumTab=location.staff.isPercussion&&drumTabModes(state.score,trackIds,state.settings.engraving).has(target.track);
+  const pendingEntryText=pendingFret===null?null:drumRun.current?t('editor.pending_drum_number',{number:pendingFret}):t('editor.pending_fret',{fret:pendingFret});
   const trackStrings=location.staff.isPercussion?0:location.staff.tuning.length;
   useEffect(()=>{midiCaptureSession().setTrackStrings(trackStrings||null);},[trackStrings]);
   const noteIndex=selectedNoteIndex!==null&&location.beat?.notes[selectedNoteIndex]?selectedNoteIndex:null;
@@ -428,9 +451,8 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
   const change=(job:Promise<unknown>)=>{const before=state.score;setClipboardError(null);clearEntryQueue();act(job.then(()=>{const score=controller.getState().score;setSelection(old=>repairSelection(score,followSelectedTrack(before,score,old)));editorSelection(null);}));};
   const edit=(command:EditCommand,after?:(score:model.Score)=>void)=>{
     setClipboardError(null);
-    // A range that ends inside a note of the lane it was shaped on is drawn part-way through that note, but these edits take every note that starts in it: say so, as a gesture, rather than act on more than is shown.
-    if('selection'in command&&acceptsOnlyWholeBeats(state.score,command as {type:string;selection?:MusicSelection},{track:target.track,staff:target.staff,voice:target.voice})){setClipboardError(t('editor.range_edge_whole_beats_only'));return Promise.resolve(false);}
-    const oldCount=state.score.masterBars.length,lostWords=command.type==='cutSelection'?cutLyricWordsLost(state.score,command.selection):0;
+    if('selection'in command&&acceptsOnlyWholeBeats(state.score,command as {type:string;selection?:MusicSelection})){setClipboardError(t('editor.range_edge_whole_beats_only'));return Promise.resolve(false);}
+    const oldCount=state.score.masterBars.length,lostWords=command.type==='cutSelection'?cutLyricWordsLost(state.score,command.selection,command.splitAllVoices):0;
     const wasPlaying=player?.getState().playing??false;
     let recorded=false;
     const landed=controller.edit(command);ownEdits.current++;
@@ -468,24 +490,179 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
     const cursorBeat=mode==='singleTrack'&&!musicSelection&&location.beat?singleBeatSelection(state.score,target):null;
     const effectiveSelection=musicSelection??multiBarFallback??(cursorBeat?.kind==='range'?cursorBeat:null);
     if(!effectiveSelection||controlsBusy||cut&&editLocked)return;setClipboardError(null);
+    setGuitarProCopyStatus(null);
     try{
-      const scope=musicClipSelection(state.score,effectiveSelection,mode),bars=scope as Extract<MusicSelection,{kind:'bars'}>;
+      const selection=mode==='singleTrack'?clipboardWrittenVoices(state.score,effectiveSelection):effectiveSelection;
+      const scope=musicClipSelection(state.score,selection,mode),bars=scope as Extract<MusicSelection,{kind:'bars'}>;
       const map=cut&&mode==='multiTrack'?planMeasureMap(state.score.masterBars.length,{type:'removeMeasures',firstBar:bars.firstBar,lastBar:bars.lastBar}):null;
-      const splitting=cut&&mode==='singleTrack'?eraseCommandFor(state.score,scope,{track:target.track,staff:target.staff,voice:target.voice}):null,lostWords=splitting?.type==='cutSelection'?cutLyricWordsLost(state.score,splitting.selection):0;
-      act((cut?controller.cutMusic(scope,mode,{track:target.track,staff:target.staff,voice:target.voice}):controller.copyMusic(scope,mode)).then(value=>{
-        clipboard.set(value);setClipboardVersion(version=>version+1);
+      const splitting=cut&&mode==='singleTrack'?cutCommandFor(state.score,scope,{track:target.track,staff:target.staff,voice:target.voice}):null,lostWords=splitting?.type==='cutSelection'?cutLyricWordsLost(state.score,splitting.selection,splitting.splitAllVoices):0;
+      act((cut?controller.cutMusic(scope,mode,{track:target.track,staff:target.staff,voice:target.voice}):controller.copyMusic(scope,mode)).then(async value=>{
+        const previousSequence=documentBridge.clipboardSequence?.().catch(()=>null);
+        const copyMidi=documentBridge.copyMidiFile;
+        const publication=copyMidi&&Promise.resolve().then(()=>copyMidi(exportClipboardMidi(value)));
+        clipboard.set(value,documentBridge.guitarProCopySequence?.(),publication?.catch(()=>previousSequence??null)??previousSequence);
+        setClipboardVersion(version=>version+1);
         if(lostWords>0)setLyricsCutNotice({count:lostWords,edits:controller.getState().snapshot.project.edits.length});
         if(cut){setSelection(old=>map?repairMeasureSelection(controller.getState().score,old,map):repairSelection(controller.getState().score,old));editorSelection(null);}
+        if(publication){
+          try{await publication;}
+          catch(reason){setClipboardError(t('editor.clipboard_publish_failed',{detail:reason instanceof Error?reason.message:String(reason)}));}
+        }
       }).catch(reason=>{if(!(reason instanceof DocumentClosedError))setClipboardError(reason instanceof Error?reason.message:String(reason));}));
     }catch(reason){setClipboardError(reason instanceof Error?reason.message:String(reason));}
   };
-  const pasteMusic=(options?:PasteOptions)=>{
-    if(!clip||editBusy)return;
+  const copyToGuitarPro=async(requestedMode?:ClipboardMode,special?:NonNullable<typeof guitarProCopyFilters>)=>{
+    const send=documentBridge.copyToGuitarPro;
+    const selected=musicSelection??(location.beat?singleBeatSelection(state.score,target):null);
+    if(!send||!selected||controlsBusy)return;
+    const release=beginEditorOperation();
+    setClipboardError(null);
+    setGuitarProCopyStatus('copying');
     try{
-      const source=options?null:scoreFromMusicClip(clip),multi=clip.mode==='multiTrack',creates=multi&&clip.kind==='bars';let appended=state.score.tracks.length;
+      // Guitar Pro's All-Track Copy includes complete bars even when the time range is shorter.
+      const lanes=selected.kind==='range'?selected.range.lanes:selected.kind==='notes'?selected.notes.map(note=>note.target):[];
+      const multipleStaves=lanes.some(lane=>lane.track!==lanes[0].track||lane.staff!==lanes[0].staff);
+      const mode=requestedMode??(multipleStaves||selected.kind==='bars'?'multiTrack':'singleTrack');
+      const written=clipboardWrittenVoices(state.score,selected);
+      const scope=special?musicClipSelection(state.score,written,'multiTrack'):written;
+      const value=await controller.copyMusic(scope,mode,true);
+      const source=controller.getState().score,readTempo=documentBridge.readGuitarProTempo;
+      const tempo=special?.masterAutomations&&scope.kind==='bars'&&readTempo
+        ?{...guitarProSourceTempo(source,scope.firstBar,scope.lastBar),destination:await readTempo()}:undefined;
+      const {bytes,beats,allTracks,startBeat}=guitarProCopyScore(value,special&&{
+        sections:special.sections,
+        sounds:special.trackAutomations&&scope.kind==='bars'?{source,tracks:scope.tracks,firstBar:scope.firstBar}:undefined,
+        tempo,
+      });
+      const sequence=await (startBeat?send(bytes,beats,allTracks,startBeat):send(bytes,beats,allTracks));
+      clipboard.set(value,Promise.resolve(sequence),Promise.resolve(sequence));
+      setClipboardVersion(version=>version+1);
+      setGuitarProCopyStatus('ready');
+    }catch(reason){
+      setGuitarProCopyStatus(null);
+      if(!(reason instanceof DocumentClosedError))setClipboardError(reason instanceof Error?reason.message:String(reason));
+    }
+    finally{release();}
+  };
+  const copyAsciiTab=async()=>{
+    const write=documentBridge.writeClipboardText;
+    const selected=musicSelection??(location.beat?singleBeatSelection(state.score,target):null);
+    if(!write||!selected||controlsBusy)return;
+    const release=beginEditorOperation();
+    setClipboardError(null);
+    setGuitarProCopyStatus(null);
+    try{
+      const value=await controller.copyMusic(clipboardWrittenVoices(state.score,selected),'singleTrack');
+      const source=scoreFromMusicClip(value),staves=source.tracks[0].staves;
+      if(staves.length!==1||!staves[0].isStringed||staves[0].isPercussion)throw new Error(t('editor.clipboard_ascii_staff'));
+      const text=new TextDecoder().decode(exportAsciiTab(source,{tracks:[0],range:null})).replace(/\n/g,'\r\n');
+      const sequence=await write(text);
+      clipboard.set(value,undefined,Promise.resolve(sequence));setClipboardVersion(version=>version+1);
+    }catch(reason){if(!(reason instanceof DocumentClosedError))setClipboardError(reason instanceof Error?reason.message:String(reason));}
+    finally{release();}
+  };
+  const pasteMusic=async(options?:PasteOptions,fromGuitarProSource=false,recovery?:NonNullable<typeof clipboardRecovery>,special=recovery?.special)=>{
+    if(editBusy)return;
+    setClipboardError(null);
+    setGuitarProCopyStatus(null);
+    let release:(()=>void)|undefined;
+    try{
+      let selectedClip=clip,pasteTracks:number[]|undefined;
+      const shown=trackView.kind==='custom'&&trackView.trackIds.includes(trackIds[visibleTracks[0]])?visibleTracks:[];
+      const shownLayout=shown.length>1||shown.some(index=>state.score.tracks[index].staves.length>1)?shown:undefined;
+      // The Musical clipboard panel previews a particular internal clip. Ordinary
+      // Paste follows the latest score copy, including Guitar Pro, MIDI files and ASCII tab text.
+      if(fromGuitarProSource||special){
+        const pick=documentBridge.chooseGuitarProSourceLayout,read=documentBridge.readGuitarProPhrase;
+        if(!inputPrefs.guitarProPasteHelper||!read)return;
+        release=beginEditorOperation();
+        const sequence=await documentBridge.guitarProCopySequence?.()??null;
+        if(recovery&&sequence!==recovery.sequence)throw new Error(t('editor.clipboard_guitar_pro_source_changed'));
+        if(!await clipboard.hasNewGuitarProCopy(sequence)||sequence===null)throw new Error(t('editor.clipboard_guitar_pro_source_required'));
+        const readTemplate=(template:Uint8Array)=>special?read(sequence,template,{...special,diagrams:inputPrefs.pasteDiagrams}):read(sequence,template);
+        if(fromGuitarProSource){
+          if(!pick)return;
+          const source=recovery?.source??await pick(t('editor.clipboard_guitar_pro_source_title'));
+          if(!source.length){if(recovery)setClipboardError(recovery);return;}
+          const {layout,template}=guitarProSourceLayoutTemplate(source,state.score,target.bar);
+          let bytes:Uint8Array;
+          try{bytes=await readTemplate(template);}
+          catch(reason){
+            const message=reason instanceof Error?reason.message:String(reason);
+            if(!isGuitarProFocusRefusal(message))throw reason;
+            setClipboardError({message:t('editor.clipboard_guitar_pro_focus_retry'),sequence,special,source});return;
+          }
+          if(!bytes.length)throw new Error(t('editor.clipboard_guitar_pro_source_mismatch'));
+          selectedClip=readGuitarProAllTracks(bytes,layout,undefined,{retainSourcePartialCapos:true,preserveGpSounds:special?.trackAutomations,recoverSourceTempo:special?.masterAutomations,recoverSourceDirections:true});
+          pasteTracks=layout.tracks.map(track=>track.index);
+        }else{
+          const matched=await captureGuitarProAllTracks(state.score,target.bar,readTemplate,{shown:shownLayout});
+          if(!matched){setClipboardError({message:t('editor.clipboard_guitar_pro_track_mismatch'),sequence,special});return;}
+          selectedClip=readGuitarProAllTracks(matched.bytes,state.score,matched.tracks,{preserveGpSounds:special?.trackAutomations});
+          pasteTracks=matched.tracks;
+        }
+      }else if(!options&&(documentBridge.guitarProCopySequence||documentBridge.readMidiClipboard||documentBridge.readClipboardText)){
+        release=beginEditorOperation();
+        const sequence=await documentBridge.guitarProCopySequence?.()??null;
+        if(sequence!==null&&await clipboard.hasNewGuitarProCopy(sequence)){
+          if(!inputPrefs.guitarProPasteHelper||!documentBridge.readGuitarProPhrase){
+            setClipboardError(t('editor.clipboard_guitar_pro_unreadable'));return;
+          }
+          const read=documentBridge.readGuitarProPhrase;
+          const nativeCapture=await readGuitarProStaffPaste(location.staff,scoreBarTempos(state.score)[target.bar],
+            template=>template?read(sequence,template):read(sequence));
+          const firstTrackSelected=target.track===0&&state.score.tracks[0].staves.length===1;
+          if(nativeCapture&&(nativeCapture.kind==='phrase'||firstTrackSelected))selectedClip=nativeCapture.toClip();
+          else{
+            if(state.score.tracks.length===1&&state.score.tracks[0].staves.length===1){
+              setClipboardError({message:t('editor.clipboard_guitar_pro_single_track'),sequence});return;
+            }
+            // All-Track Paste starts at the first track even when its clipboard carries only one track.
+            const matched=await captureGuitarProAllTracks(state.score,target.bar,template=>read(sequence,template),
+              {singleTrack:!!nativeCapture,shown:shownLayout});
+            if(!matched){setClipboardError({message:t('editor.clipboard_guitar_pro_track_mismatch'),sequence});return;}
+            selectedClip=readGuitarProAllTracks(matched.bytes,state.score,matched.tracks);
+            pasteTracks=matched.tracks;
+          }
+        }else{
+          const ignoredSequence=await clipboard.systemSequence();
+          const currentSequence=ignoredSequence===null?null:await documentBridge.clipboardSequence?.().catch(()=>null);
+          if(ignoredSequence===null||currentSequence!==ignoredSequence){
+            const midi=await documentBridge.readMidiClipboard?.(!!selectedClip,ignoredSequence);
+            if(midi?.length){
+              selectedClip=readMidiClipboardPhrase(midi);
+              if(!selectedClip)throw new Error(t('editor.clipboard_midi_complex'));
+            }else{
+              const copied=await documentBridge.readClipboardText?.();
+              if(copied&&copied.sequence!==ignoredSequence&&hasAsciiTab(copied.text)){
+                if(location.staff.isPercussion)throw new Error(t('editor.clipboard_ascii_percussion'));
+                const {score}=parseAsciiTab(copied.text),bar=score.masterBars.at(-1)!;
+                selectedClip=makeMusicClip(score,{kind:'range',range:{start:{bar:0,tick:0},
+                  end:{bar:bar.index,tick:bar.calculateDuration(false)},lanes:[{track:0,staff:0,voice:0}]}},'singleTrack');
+              }
+            }
+          }
+        }
+      }
+      const pasteClip=selectedClip;
+      if(!pasteClip)return;
+      const source=options?null:scoreFromMusicClip(pasteClip),multi=pasteClip.mode==='multiTrack',creates=multi&&pasteClip.kind==='bars';let appended=state.score.tracks.length;
       // A multitrack bar clip with more tracks than remain from the cursor appends the rest as new tracks.
-      edit({type:'pasteMusic',clip,options:options??{target:{...target},destinations:source!.tracks.map((track,index)=>{const created=creates&&!state.score.tracks[target.track+index];return {sourceTrack:index,track:created?appended++:target.track+index,staffMap:track.staves.map((_,staff)=>clip.kind==='phrase'?target.staff:staff)};}),count:1,placement:clip.kind==='phrase'?'currentBar':'beforeBar',filters:{diagrams:inputPrefs.pasteDiagrams,texts:true,timers:true,trackAutomations:true,masterAutomations:multi,sections:multi}}});
-    }catch(reason){setClipboardError(reason instanceof Error?reason.message:String(reason));}
+      await edit({type:'pasteMusic',clip:pasteClip,...(creates&&special?.masterAutomations?{restoreTempoRamp:true as const,preserveTempoPrefix:true as const,nativeTempoRamp:true as const}:{}),options:options??{target:{...target},destinations:source!.tracks.map((track,index)=>{
+        const destination=pasteTracks?.[index]??target.track+index,existing=state.score.tracks[destination];
+        const layoutMismatch=fromGuitarProSource&&existing&&(existing.staves.length!==track.staves.length||
+          track.staves.some((staff,i)=>{
+            const receiver=existing.staves[i];
+            const partial=getPartialCapo(staff),receiverPartial=getPartialCapo(receiver);
+            return staff.isPercussion!==receiver.isPercussion||staff.capo!==receiver.capo||staff.tuning.length!==receiver.tuning.length||
+              staff.displayTranspositionPitch!==receiver.displayTranspositionPitch||
+              partial?.fret!==receiverPartial?.fret||partial?.strings.join(',')!==receiverPartial?.strings.join(',')||
+              staff.tuning.some((pitch,string)=>pitch!==receiver.tuning[string]);
+          }));
+        const created=creates&&(!existing||layoutMismatch);
+        return {sourceTrack:index,track:created?appended++:destination,staffMap:track.staves.map((_,staff)=>pasteClip.kind==='phrase'?target.staff:staff)};
+      }),count:1,placement:pasteClip.kind==='phrase'?'currentBar':'beforeBar',filters:{diagrams:inputPrefs.pasteDiagrams,texts:true,timers:true,trackAutomations:true,masterAutomations:multi,sections:multi,...special}}});
+    }catch(reason){setClipboardError(reason instanceof Error?reason.message:String(reason));}finally{release?.();}
   };
   const showClipboard=()=>openProperties('selection','clipboard');
   const documentAction=(job:Promise<unknown>)=>change(job);
@@ -592,17 +769,7 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
     measure:bar=>{runPalette({kind:'select',target:{...target,bar,beat:0}});openProperties('bar','measure');},
     tempo:bar=>{closeCommands();setTempoBar(bar);},
   };
-  const barTempos=useMemo(()=>{
-    let tempo=transportScore.tempo;
-    return transportScore.masterBars.map(master=>{
-      let start=tempo, latest=-1;
-      for(const change of master.tempoAutomations){
-        if(change.ratioPosition===0)start=change.value;
-        if(change.ratioPosition>=latest){latest=change.ratioPosition;tempo=change.value;}
-      }
-      return start;
-    });
-  },[transportScore]);
+  const barTempos=useMemo(()=>scoreBarTempos(transportScore),[transportScore]);
   const displayTarget=target;
   const transportDisplay=useMemo<TransportDisplay>(()=>({track:transportTrack,color:transportColor,tracks:transportTracks,trackIndex:displayTarget.track,
     tempoAt:(bar:number)=>barTempos[bar],
@@ -854,6 +1021,41 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
     if(!plan||!plan.records){setInputNotice(null);return;}
     void writeFret(plan);
   };
+  /** A prefix is only a preview. A complete drum number writes one edit to the percussion staff. */
+  const typeDrumNumber=(digit:string|null,at:number)=>{
+    const {beat,staff:{track}}=location,place=JSON.stringify(target);
+    if(!beat){refuse(t('score_entry.no_beat'),place);return;}
+    if(entryBlocked(target))return;
+    const revision=controller.getState().revision,run=drumRun.current;
+    const prefix=run&&run.revision===revision&&at>=run.at&&at-run.at<=FRET_DIGIT_WINDOW_MS?run.text:'';
+    const text=prefix+(digit??'');
+    endPending();
+    if(!text)return;
+    const choices=percussionChoices(track).flatMap(({id})=>{
+      const standard=mapArticulationId(track,id),number=standard??drumTabNumber(track,{percussionArticulation:id});
+      return number===null?[]:[{id,text:String(number),standard:standard!==undefined}];
+    });
+    if(digit!==null&&choices.some(choice=>choice.text.length>text.length&&choice.text.startsWith(text))){
+      drumRun.current={text,at,revision};setPendingFret(text);setInputNotice(null);
+      closePendingWindowAt(Date.now()+FRET_DIGIT_WINDOW_MS);return;
+    }
+    const matches=choices.filter(candidate=>candidate.text===text),choice=matches.find(candidate=>candidate.standard)??matches[0];
+    if(!choice){refuse(t('editor.drum_number_unknown',{number:text}),place);return;}
+    setInputNotice(null);
+    const selected=noteIndex===null?undefined:beat.notes[noteIndex];
+    if(selected&&String(drumTabNumber(track,selected))===text)return;
+    const present=beat.notes.find(note=>note.percussionArticulation===choice.id);
+    if(present){
+      if(noteIndex!==null&&noteIndex!==present.index)refuse(t('score_entry.present',{name:text}),place);
+      else setNoteIndex(present.index);
+      return;
+    }
+    const articulation=choice.id,moves=userMoves.current;
+    const command:EditCommand=noteIndex===null?{type:'addPercussionNote',target,articulation}:{type:'setPercussionNote',target,noteIndex,articulation};
+    void edit(command,score=>{if(userMoves.current===moves)setNoteIndex(followEntry(score,target,{note:{articulation}}).noteIndex??null);}).then(accepted=>{
+      if(!accepted)refuse(t('score_entry.refused',{name:text}),place);
+    });
+  };
   /** A typed digit writes that fret on the cursor string at once. A second digit within FRET_DIGIT_WINDOW_MS of the first makes a two-digit fret when that is a valid one: the first write is undone and the two digits written in its place, so one undo
    * takes back both and restores what stood before the first digit. When the two digits are not a valid fret the second digit is a new single-digit fret. */
   const typeFretDigit=(digit:string,at:number)=>{
@@ -914,7 +1116,7 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
   const transportRunning=()=>{const playback=player?.getState();return !!playback&&(playback.playing||playback.practice.phase==='countIn');};
   /** The setting to write notes while the score plays is off and the transport is running: typed entry and MIDI capture are paused, and nothing waits for later. */
   const entryPaused=()=>!inputPrefs.writeWhilePlaying&&transportRunning();
-  /** Whether an item writes a note: a typed letter, Enter (it commits the typed fret as a note, in note entry or not), or a captured chord. Typing the fret digits only builds the fret, and durations, accidentals, respelling and every other edit write no note. */
+  /** Whether an item can write a note: a letter, digit, Enter or a captured chord. */
   const writesNote=(item:EntryItem)=>item.kind==='capture'||item.kind==='entry'&&item.key.kind==='letter'||item.kind==='digit'||item.kind==='enter';
   /** Says that typed entry is paused whenever a key is ignored and the notice is not already on screen (it is tied to the cursor, so a move hides it). */
   const announcePaused=()=>{
@@ -963,8 +1165,11 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       if(change)void edit(change.command).then(accepted=>{if(accepted)entryDuration.current=change.entry;});
     }else if(item.kind==='entry'){
       if(item.key.kind==='accidental'||item.key.kind==='respell')accidentalKeys(item.key);else entryKey(item.key,item.shift);
-    }else if(item.kind==='digit')typeFretDigit(item.digit,at);
+    }else if(item.kind==='digit'){
+      if(drumTab)typeDrumNumber(item.digit,at);else typeFretDigit(item.digit,at);
+    }
     else if(item.kind==='capture')writeCapture(item.chord);
+    else if(drumTab)typeDrumNumber(null,at);
     else {endPending();enterFret();}
   };
   /** The key as an entry key, or null when it is anything else (navigation, the N toggle, other shortcuts). */
@@ -977,7 +1182,7 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       else {const rhythm=rhythmEntryKey(event,inputPrefs.swapPlusMinus);if(rhythm)return {kind:'entry',key:rhythm,shift:event.shiftKey};}
     }
     if(/^\d$/.test(event.key)&&!event.ctrlKey&&!event.metaKey&&!event.altKey)return {kind:'digit',digit:event.key};
-    if(event.key==='Enter'&&!indexed)return {kind:'enter'};
+    if(event.key==='Enter'&&(!indexed||drumTab&&(drumRun.current!==null||entryQueue.current.some(({item})=>item.kind==='digit'))))return {kind:'enter'};
     return null;
   };
   /** A key waits only behind this app's own edit (or behind keys already waiting). A lock, a workspace transition or any other busy work still refuses it. */
@@ -1085,6 +1290,13 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       if(entryQueue.current.length||ownEdits.current>0)refusing.current=true;
       setInputNotice({text:t('editor.entry_busy'),at});return;}
     setInputNotice(null);
+    if(musicSelection?.kind==='range'){
+      if(kind==='deleteBeats'&&rangeCutsBeat(state.score,musicSelection.range)){setInputNotice({text:t('editor.range_edge_whole_beats_only'),at});return;}
+      if(kind==='deleteOrRemove'||kind==='eraseNotes'){
+        const erase=eraseCommandFor(state.score,musicSelection,{track:target.track,staff:target.staff,voice:target.voice});
+        if(erase.type==='cutSelection'){void edit(erase);return;}
+      }
+    }
     if(kind==='insertBeat'){const beat=location.beat;void edit({type:'insertBeat',target,duration:beat?.duration??4,dots:beat?.dots??0});return;}
     if(kind==='removeNote'){
       const beat=location.beat,note=beat?noteAtCursor(beat):null;
@@ -1128,13 +1340,12 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
     if (textEntry(event.target)||(event.target as HTMLElement).tagName==='BUTTON') return;
     // The Menu key and Shift+F10 open the score-symbol menu at the edit target, as a right-click does on the score.
     if ((event.key==='ContextMenu'||(event.key==='F10'&&event.shiftKey))&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&view==='score') {event.preventDefault();setSymbolRequest(count=>count+1);return;}
-    // Alt+Shift+, and Alt+Shift+. move the end of the selected range back and forth by the entry duration, so a range can end inside a held note. The physical comma and period keys: Alt+Shift+Arrow already extends by measures.
-    if(view==='score'&&event.altKey&&event.shiftKey&&!event.ctrlKey&&!event.metaKey&&(event.code==='Comma'||event.code==='Period')){
+    // Alt+comma/period moves the start. Adding Shift moves the end.
+    if(view==='score'&&event.altKey&&!event.ctrlKey&&!event.metaKey&&(event.code==='Comma'||event.code==='Period')){
       event.preventDefault();
       const at=JSON.stringify(target);
-      if(isPhysicalPageLayout(display.layout)){setInputNotice({text:t('editor.range_edge_page_layout'),at});return;}
       if(musicSelection?.kind!=='range'){setInputNotice({text:t('editor.range_edge_no_range'),at});return;}
-      const step=entryDuration.current??(location.beat?{duration:location.beat.duration,dots:location.beat.dots}:{duration:4,dots:0}),result=moveRangeEnd(state.score,musicSelection.range,gridTicks(step.duration,step.dots),event.code==='Period'?1:-1);
+      const result=moveRangeEdge(state.score,musicSelection.range,selectionGrid(),event.code==='Period'?1:-1,event.shiftKey?'end':'start');
       if('refusal'in result){setInputNotice({text:t(result.refusal),at});return;}
       setInputNotice(null);setMusicSelection({kind:'range',range:result.range});return;
     }
@@ -1243,7 +1454,15 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       else if(next.bar>0) {next.bar--;next.beat=state.score.tracks[next.track].staves[next.staff].bars[next.bar].voices[next.voice].beats.length-1;}
     } else if(event.key==='ArrowDown'||event.key==='ArrowUp') {
       setPendingAccidental(null);clearEntryQueue();
-      if(indexed)setNoteIndex(location.beat&&drumTabModes(state.score,trackIds,state.settings.engraving).has(target.track)?stepDrumTabNote(state.score.tracks[target.track],location.beat,noteIndex??0,event.key==='ArrowUp'?'up':'down'):Math.max(0,Math.min((location.beat?.notes.length??1)-1,(noteIndex??0)+(event.key==='ArrowUp'?1:-1))));
+      if(drumTab&&location.beat){
+        endPending();
+        const from=location.beat.notes[noteIndex??0],note=stepDrumTabNote(projection,location.beat,from,event.key==='ArrowUp'?'up':'down');
+        if(note){
+          if(note.beat!==location.beat)editorSelection(null);
+          select(beatAddress(note.beat),string,note.index);
+        }
+      }
+      else if(indexed)setNoteIndex(Math.max(0,Math.min((location.beat?.notes.length??1)-1,(noteIndex??0)+(event.key==='ArrowUp'?1:-1))));
       else select(next,string+(event.key==='ArrowUp'?1:-1));event.preventDefault();return;
     }
     else return;
@@ -1346,7 +1565,7 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
     if((event.ctrlKey||event.metaKey)&&!event.altKey&&key==='t'){
       event.preventDefault();if(controlsBusy||event.repeat||!musicSelection)return;
       if(editLocked){setClipboardError(t('project.finalized'));return;}
-      edit(event.shiftKey?{type:'setSelectionTies',selection:musicSelection,tied:false}:{type:'tieSelectionToEarlierPitch',selection:musicSelection});return;
+      edit(noteEditCommandFor(state.score,event.shiftKey?{type:'setSelectionTies',selection:musicSelection,tied:false}:{type:'tieSelectionToEarlierPitch',selection:musicSelection}));return;
     }
     if(!event.defaultPrevented&&(event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&key===' '&&!event.repeat&&spacePlays(event.target)){
       event.preventDefault();
@@ -1383,7 +1602,7 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       const menu=practiceMenu.current;
       if(menu?.open&&event.target instanceof Node&&menu.querySelector('.gp-practice-body')?.contains(event.target)){menu.open=false;menu.querySelector('summary')?.focus();event.preventDefault();return;}
       if(pendingFret!==null){
-        // The digits are already written; Escape only closes the window for a second digit (Undo takes the note back).
+        // Escape cancels a drum prefix or closes the joining window for a fret already written.
         endPending();event.preventDefault();return;
       }
       editorSelection(null);setPendingAccidental(null);clearEntryQueue();event.preventDefault();
@@ -1412,7 +1631,12 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
         <button type="button" {...busyGuard({busy:editBusy,disabled:!state.snapshot.canRedo,onClick:()=>{change(controller.redo());}})}>{t('menu.redo')}</button>
         <button type="button" {...busyGuard({busy:controlsBusy,unavailable:editLocked||(!musicSelection&&!location.beat),onClick:()=>{copyMusic('singleTrack',true);}})}>{t('menu.cut')}</button>
         <button type="button" {...busyGuard({busy:controlsBusy,unavailable:!musicSelection&&!location.beat,onClick:()=>{copyMusic('singleTrack');}})}>{t('menu.copy')}</button>
+        {documentBridge.copyToGuitarPro&&<button type="button" {...busyGuard({busy:controlsBusy,unavailable:!musicSelection&&!location.beat,onClick:()=>{void copyToGuitarPro();}})}>{t('menu.copy_to_guitar_pro')}</button>}
+        {documentBridge.copyToGuitarPro&&<button type="button" aria-haspopup="dialog" {...busyGuard({busy:controlsBusy,unavailable:!musicSelection&&!location.beat,onClick:()=>{closeCommands(false);setGuitarProCopyFilters({trackAutomations:false,sections:false,masterAutomations:false});}})}>{t('menu.copy_to_guitar_pro_special')}</button>}
+        {documentBridge.writeClipboardText&&<button type="button" {...busyGuard({busy:controlsBusy,unavailable:!location.staff.isStringed||(!musicSelection&&!location.beat),onClick:()=>{void copyAsciiTab();}})}>{t('menu.copy_ascii_tab')}</button>}
         <button type="button" {...busyGuard({busy:controlsBusy,unavailable:editLocked,onClick:()=>{pasteMusic();}})}>{t('menu.paste')}</button>
+        {inputPrefs.guitarProPasteHelper&&documentBridge.readGuitarProPhrase&&<button type="button" aria-haspopup="dialog" {...busyGuard({busy:controlsBusy,unavailable:editLocked,onClick:()=>{closeCommands(false);setGuitarProPasteFilters({trackAutomations:false,masterAutomations:false,sections:false});}})}>{t('menu.guitar_pro_special_paste')}</button>}
+        {inputPrefs.guitarProPasteHelper&&documentBridge.chooseGuitarProSourceLayout&&<button type="button" {...busyGuard({busy:controlsBusy,unavailable:editLocked,onClick:()=>{void pasteMusic(undefined,true);}})}>{t('menu.paste_guitar_pro_source_layout')}</button>}
         <button type="button" onClick={()=>{editorSelection(selectionForTrack(state.score,target.track));}}>{t('menu.select_track')}</button>
         <button type="button" onClick={()=>{openPalette();}}>{t('menu.command_palette')}</button>
       </section></details>
@@ -1516,21 +1740,24 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       onAllow={() => pluginConsentGrant(state.documentId)}
       onRetry={retryTrackId => pluginRetry(state.documentId, retryTrackId)}
     />
-    {(clipboardError||workspaceError||state.error||(!exportOpen&&exportError)||pageState.error||harmonyOpen&&libraryError) && <div className="error" role="alert">{clipboardError||workspaceError||state.error||exportError||pageState.error||libraryError}</div>}
+    {clipboardRecovery?<div className="error"><span role="alert">{clipboardRecovery.message}</span>
+      {inputPrefs.guitarProPasteHelper&&documentBridge.chooseGuitarProSourceLayout&&<> <button type="button" {...busyGuard({busy:controlsBusy,unavailable:editLocked,onClick:()=>{void pasteMusic(undefined,true,clipboardRecovery);}})}>{t(clipboardRecovery.source?'editor.clipboard_guitar_pro_retry':'menu.paste_guitar_pro_source_layout')}</button></>}
+    </div>:(clipboardError||workspaceError||state.error||(!exportOpen&&exportError)||pageState.error||harmonyOpen&&libraryError) && <div className="error" role="alert">{(typeof clipboardError==='string'?clipboardError:null)||workspaceError||state.error||exportError||pageState.error||libraryError}</div>}
+    {guitarProCopyStatus&&<div className="notice" role="status">{t(guitarProCopyStatus==='copying'?'editor.copy_to_guitar_pro_working':'editor.copy_to_guitar_pro_ready')}</div>}
     {state.importNotice && <div className="notice" role="status">{state.importNotice}</div>}
     {preferenceProblem&&<div className="notice" role="status">{t(preferenceProblem==='newer'?'instruments.settings_newer':'preferences.settings_not_saved')}</div>}
     {!!state.takenBack && <div className="notice" role="status">{t(state.takenBack===1?'document.taken_back_one':'document.taken_back_other',{count:state.takenBack})}</div>}
     <div ref={workspace} className="workspace workstation-workspace" data-view={view} data-inspector={inspectorShown} data-dock={dockVisible} data-dock-collapsed={dockCollapsed} style={{'--dock-height':`${dockHeight}px`,'--inspector-width':`${inspectorWidth}px`} as React.CSSProperties}>
       <section ref={scorePane} className="score-workspace" aria-label={t('workspace.score_workspace')} tabIndex={0} onKeyDown={keys} onPointerDownCapture={clearEntryQueue} onBlur={event=>{if(!(event.relatedTarget instanceof Node&&event.currentTarget.contains(event.relatedTarget)))clearEntryQueue();}}>
-        <div className="score-body">{paletteVisible&&view==='score'&&<aside ref={setPaletteHost} className="score-palette" aria-label={t('view.edition_palette')}/>}<div className="paper-scroll" onMouseDown={event=>{if(event.target===event.currentTarget)focusScore();}} onContextMenu={event=>{if(event.target===event.currentTarget||(event.target instanceof Element&&event.target.classList.contains('score-paper-host'))){event.preventDefault();event.stopPropagation();setContextMenu({kind:'score',x:event.clientX,y:event.clientY});}}}><div className="paper score-paper-host"><ScoreView holdDraw={drawHold} score={state.score} loop={loopPassage} track={target.track} trackIds={trackIds} documentEpoch={state.documentEpoch} zoom={zoom} display={display} page={page} onDisplayStatus={onDisplayStatus} autoFit={autoFit} onAutoFit={setAutoFitted} onFontStatus={setFontStatus} onSystems={setRenderedSystems} profile="Default" projection={projection} engraving={state.settings.engraving} visibleTracks={visibleTracks} onSelect={selectByClick} onContextMenu={point=>setContextMenu({kind:'score',...point})} playback={player} editorSelection={musicSelection} onEditorSelection={editorSelection} editTarget={target} editString={indexed?undefined:string} editNoteIndex={noteIndex} editPendingFret={pendingFret} errors={markErrors?scoreErrors:undefined} noteEntry={scoreNoteEntry} symbols={view==='score'?{busy:controlsBusy,locked:editLocked?lockedMessage:null,request:symbolRequest,onEdit:command=>{if(editLocked){setClipboardError(lockedMessage);return Promise.resolve(false);}return edit(command);},onChordEditor:chordTarget=>{editorSelection(null);select(chordTarget);openModal('harmony');}}:undefined} barDesign={barDesign?{busy:editBusy,scaleOf:bar=>barScaleOf(state.settings.engraving,bar,sourceWeight(state.score,visibleTracks,bar)),defaultOf:bar=>sourceWeight(state.score,visibleTracks,bar),onScale:(bar,scale)=>{const engraving=withBarScale(state.settings.engraving,bar,scale,sourceWeight(state.score,visibleTracks,bar));if(engraving!==state.settings.engraving)void edit({type:'setEngraving',engraving});}}:null}/></div></div></div>
+        <div className="score-body">{paletteVisible&&view==='score'&&<aside ref={setPaletteHost} className="score-palette" aria-label={t('view.edition_palette')}/>}<div className="paper-scroll" onMouseDown={event=>{if(event.target===event.currentTarget)focusScore();}} onContextMenu={event=>{if(event.target===event.currentTarget||(event.target instanceof Element&&event.target.classList.contains('score-paper-host'))){event.preventDefault();event.stopPropagation();setContextMenu({kind:'score',x:event.clientX,y:event.clientY});}}}><div className="paper score-paper-host"><ScoreView holdDraw={drawHold} score={state.score} loop={loopPassage} track={target.track} trackIds={trackIds} documentEpoch={state.documentEpoch} zoom={zoom} display={display} page={page} onDisplayStatus={onDisplayStatus} autoFit={autoFit} onAutoFit={setAutoFitted} onFontStatus={setFontStatus} onSystems={setRenderedSystems} profile="Default" projection={projection} engraving={state.settings.engraving} visibleTracks={visibleTracks} onSelect={selectByClick} onContextMenu={point=>setContextMenu({kind:'score',...point})} playback={player} editorSelection={musicSelection} onEditorSelection={editorSelection} selectionGrid={selectionGrid} editTarget={target} editString={indexed?undefined:string} editNoteIndex={noteIndex} editPendingFret={drumTab?null:pendingFret} errors={markErrors?scoreErrors:undefined} noteEntry={scoreNoteEntry} symbols={view==='score'?{busy:controlsBusy,locked:editLocked?lockedMessage:null,request:symbolRequest,onEdit:command=>{if(editLocked){setClipboardError(lockedMessage);return Promise.resolve(false);}return edit(command);},onChordEditor:chordTarget=>{editorSelection(null);select(chordTarget);openModal('harmony');}}:undefined} barDesign={barDesign?{busy:editBusy,scaleOf:bar=>barScaleOf(state.settings.engraving,bar,sourceWeight(state.score,visibleTracks,bar)),defaultOf:bar=>sourceWeight(state.score,visibleTracks,bar),onScale:(bar,scale)=>{const engraving=withBarScale(state.settings.engraving,bar,scale,sourceWeight(state.score,visibleTracks,bar));if(engraving!==state.settings.engraving)void edit({type:'setEngraving',engraving});}}:null}/></div></div></div>
         {lyricsCutNotice&&lyricsCutNotice.edits===state.snapshot.project.edits.length&&<div className="score-hint score-hint-lyrics-cut" role="status">{t(`editor.cut_lyrics_removed_${lyricsCutNotice.count===1?'one':'other'}` as MessageKey,{count:lyricsCutNotice.count})}</div>}
         {droppedNotice&&<div className="score-hint score-hint-dropped" role="status">{t(`editor.entry_queue_stale_${droppedNotice.count===1?'one':'other'}` as MessageKey,{count:droppedNotice.count})}</div>}
-        {pendingFret!==null?<div className="score-hint score-hint-pending-fret" role="status">{t('editor.pending_fret',{fret:pendingFret})}</div>:inputNotice&&inputNotice.at===JSON.stringify(target)?<div className="score-hint" role="status">{inputNotice.text}</div>:noteEntryOn&&view==='score'&&<div className="score-hint" role="status">{pendingAccidental?t('score_entry.pending',{accidental:t(accidentalLabelKeys[pendingAccidental])}):t(inputPrefs.swapPlusMinus?'score_entry.on_swapped':'score_entry.on')}</div>}
+        {pendingEntryText!==null?<div className="score-hint score-hint-pending-fret" role="status">{pendingEntryText}</div>:inputNotice&&inputNotice.at===JSON.stringify(target)?<div className="score-hint" role="status">{inputNotice.text}</div>:noteEntryOn&&view==='score'&&<div className="score-hint" role="status">{pendingAccidental?t('score_entry.pending',{accidental:t(accidentalLabelKeys[pendingAccidental])}):t(inputPrefs.swapPlusMinus?'score_entry.on_swapped':'score_entry.on')}</div>}
       </section>
       {<EditorPanel documentEpoch={state.documentEpoch} practiceHost={practiceHost} paletteHost={paletteVisible&&view==='score'?paletteHost:null} onPaletteCommit={focusScore} onOpenLyrics={()=>openProperties('staff','lyrics')} onOpenMeasure={bar=>displayActions.current.measure(bar)} properties={properties} onProperties={tab=>setProperties(current=>current&&{...current,tab,focus:undefined})} onCloseProperties={()=>setProperties(null)} score={state.score} target={target} string={string} fret={fret} noteIndex={noteIndex} onSelectNote={setNoteIndex} busy={controlsBusy} locked={editLocked} onSelect={next=>{editorSelection(null);select(next);}} onEdit={edit} musicSelection={musicSelection} onMusicSelection={editorSelection} onChord={()=>openModal('harmony')} onScales={()=>openModal('scale')}
         practiceTools={player&&playbackState&&<PracticePanel key={state.documentEpoch} settings={playbackState.practice.settings} busy={controlsBusy||playbackState.practicePending||!playbackState.ready} hasBacking={!!audioSettings.backing} authored={player.authoredTempos?.()??null} onChange={settings=>player.setPractice(settings)}/>} tunerTool={<><TunerPanel tuning={tunerTuning}/><LineInPanel/></>}
         entryTools={<NotationEntryPanel score={state.score} target={target} busy={controlsBusy} locked={editLocked} onEdit={instrumentEdit} preview={command=>previewEdit(controller.getState().snapshot.project,command).score}/>}
-        selectionTools={<><div><ClipboardPanel score={state.score} target={target} selection={musicSelection} clip={clip} busy={controlsBusy} locked={editLocked} onCopy={mode=>copyMusic(mode)} onCut={mode=>copyMusic(mode,true)} onPaste={pasteMusic} diagramsDefault={inputPrefs.pasteDiagrams}/></div><HarmonyTransposePanel key={`harmony/${state.documentEpoch}`} score={state.score} selection={musicSelection} busy={editBusy} onEdit={edit}/></>}
+        selectionTools={<><div><ClipboardPanel score={state.score} target={target} selection={musicSelection} clip={clip} busy={controlsBusy} locked={editLocked} onCopy={mode=>copyMusic(mode)} onCopyToGuitarPro={documentBridge.copyToGuitarPro?mode=>{setProperties(null);void copyToGuitarPro(mode);}:undefined} onCut={mode=>copyMusic(mode,true)} onPaste={pasteMusic} diagramsDefault={inputPrefs.pasteDiagrams}/></div><HarmonyTransposePanel key={`harmony/${state.documentEpoch}`} score={state.score} selection={musicSelection} busy={editBusy} onEdit={edit}/></>}
         scoreTools={<><SectionsPanel sections={sections} bar={target.bar} onGo={bar=>{editorSelection(null);select({...target,bar,beat:0});if(player?.getState().playing)try{player.seekToMeasure(bar);}catch{/* The transport shows its own error; the selection has moved. */}}}/><ScoreErrorsPanel errors={scoreErrors} mark={markErrors} onMark={mark=>{setMarkErrors(mark);writeScoreErrorDisplay(mark);}} onSelect={next=>select(next)} onFit={editLocked?undefined:error=>edit({type:'fitVoice',track:error.track,staff:error.staff,bar:error.bar,voice:error.voice,...error.kind==='overfull'?{shorten:true as const}:{}})} busy={controlsBusy} shownTracks={visibleTracks}/></>}/>}
       {inspectorShown&&<InspectorResizeHandle width={inspectorWidth} min={inspectorMin} max={inspectorMax} onWidth={setInspectorSize} onReset={()=>setInspectorSize(null)}/>}
       <div ref={inspectorPane} className="workstation-inspector" hidden={!inspectorShown}>
@@ -1561,8 +1788,8 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
         <nav aria-label={t('dock.views_group')}><button aria-pressed={!dockPanelVisible&&dockMode==='overview'} onClick={()=>chooseDock('overview')}>{t('dock.overview')}</button><button aria-pressed={!dockPanelVisible&&dockMode==='mixer'} onClick={()=>chooseDock('mixer')}>{t('dock.mixer')}</button><button aria-pressed={instrumentVisible} onClick={()=>chooseDock('instrument')}>{t('dock.instrument')}</button><button aria-pressed={keyboardVisible} onClick={()=>chooseDock('keyboard')}>{t('dock.keyboard')}</button><button aria-pressed={!dockPanelVisible&&dockMode==='backing'} onClick={()=>chooseDock('backing')}>{t('dock.backing')}</button><button className="dock-collapse" aria-label={t(dockCollapsed?'dock.expand_aria':'dock.hide_aria')} onClick={()=>dockCollapsed?setDockForced(true):hideDock()}>{t(dockCollapsed?'dock.expand':'dock.hide')}</button></nav>
         <div className="workstation-dock-content" hidden={dockCollapsed}>
           <div className="workstation-dock-tracks" hidden={dockPanelVisible||dockMode==='backing'}>{view!=='mixer'&&<TrackPanel score={state.score} loop={loopPassage} selected={target.track} busy={controlsBusy} player={player} shown={visibleTracks} onToggleShown={toggleShownTrack} onAddTrack={editLocked?undefined:startAddTrack} onMoveTrack={editLocked?undefined:(from,to)=>{if(editBusy)return false;act(edit({type:'moveTrack',track:from,to}));return true;}} onTrackContextMenu={(trackIndex,point)=>setContextMenu({kind:'track',track:trackIndex,...point})} onBarContextMenu={(trackIndex,barIndex,point)=>setContextMenu({kind:'measure',track:trackIndex,bar:barIndex,...point})} view={dockMode==='mixer'?'mixer':'overview'} target={target} onExitOverview={()=>scorePane.current?.focus()} onSelectPosition={selectOverviewPosition} onSelect={selectTrack}/>}</div>
-          {instrumentVisible&&<LiveInstrumentView score={state.score} track={target.track} staff={target.staff} target={target} noteIndex={noteIndex} player={player} onEdit={instrumentEdit} onSelect={selectFromInstrument} busy={controlsBusy} locked={editLocked} string={string}/>}
-          {keyboardVisible&&<LiveInstrumentView panel="keyboard" score={state.score} track={target.track} staff={target.staff} target={target} noteIndex={noteIndex} player={player} onEdit={instrumentEdit} onSelect={selectFromInstrument} busy={controlsBusy} locked={editLocked} string={string}/>}
+          {instrumentVisible&&<LiveInstrumentView score={state.score} track={target.track} staff={target.staff} target={target} noteIndex={noteIndex} player={player} onEdit={instrumentEdit} onSelect={selectFromInstrument} busy={controlsBusy} locked={editLocked} string={string} scaleOverlay={scaleOverlay} onClearScale={()=>setScaleOverlay(undefined)}/>}
+          {keyboardVisible&&<LiveInstrumentView panel="keyboard" score={state.score} track={target.track} staff={target.staff} target={target} noteIndex={noteIndex} player={player} onEdit={instrumentEdit} onSelect={selectFromInstrument} busy={controlsBusy} locked={editLocked} string={string} scaleOverlay={scaleOverlay} onClearScale={()=>setScaleOverlay(undefined)}/>}
           <div className="workstation-dock-backing" hidden={dockPanelVisible||dockMode!=='backing'}>
             <div className="workstation-dock-backing-settings"><BackingPanel keyShift={playbackState?.practice.settings.tonality??0} visible={referenceVisible} settings={originalBacking?undefined:state.settings.backing} originalSettings={state.embeddedBackingSettings?{assetId:'embedded',...state.embeddedBackingSettings}:null} assets={state.snapshot.project.assets} embedded={state.embeddedBacking} playback={player} onEdit={backingEdit} stageBacking={audioBridge.stageBacking} stageEmbeddedBacking={audioBridge.stageEmbeddedBacking} beginOperation={beginEditorOperation} busy={editBusy} durationMs={sourceDurationMs??undefined} reference={reference} onShowWaveform={()=>chooseDock('backing')}/>{referenceVisible&&sourceMetadataStatus}</div>
 
@@ -1577,7 +1804,8 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
         const items:ContextMenuItem[]=[
           {kind:'item',id:'cut',label:t('context_menu.cut'),shortcut:'Ctrl+X',disabled:controlsBusy||editLocked||(!musicSelection&&!location.beat),onSelect:()=>copyMusic('singleTrack',true)},
           {kind:'item',id:'copy',label:t('context_menu.copy'),shortcut:'Ctrl+C',disabled:controlsBusy||(!musicSelection&&!location.beat),onSelect:()=>copyMusic('singleTrack')},
-          {kind:'item',id:'paste',label:t('context_menu.paste'),shortcut:'Ctrl+V',disabled:controlsBusy||editLocked||!clip,onSelect:()=>pasteMusic()},
+          ...documentBridge.copyToGuitarPro?[{kind:'item' as const,id:'copy-to-guitar-pro',label:t('menu.copy_to_guitar_pro'),disabled:controlsBusy||(!musicSelection&&!location.beat),onSelect:()=>{void copyToGuitarPro();}}]:[],
+          {kind:'item',id:'paste',label:t('context_menu.paste'),shortcut:'Ctrl+V',disabled:controlsBusy||editLocked||(!clip&&!documentBridge.guitarProCopySequence&&!documentBridge.readMidiClipboard&&!documentBridge.readClipboardText),onSelect:()=>pasteMusic()},
           {kind:'item',id:'all-cut',label:t('context_menu.all_track_cut'),shortcut:'Ctrl+Shift+X',disabled:controlsBusy||editLocked||(!musicSelection&&state.score.masterBars.length<=1),onSelect:()=>copyMusic('multiTrack',true,true)},
           {kind:'item',id:'all-copy',label:t('context_menu.all_track_copy'),shortcut:'Ctrl+Shift+C',disabled:controlsBusy,onSelect:()=>copyMusic('multiTrack',false,true)},
           {kind:'item',id:'special-paste',label:t('context_menu.special_paste'),shortcut:'Ctrl+Shift+V',disabled:controlsBusy||editLocked||!clip,onSelect:showClipboard},
@@ -1641,9 +1869,23 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       ];
       return <ContextMenu x={contextMenu.x} y={contextMenu.y} label={t('context_menu.measure_label')} items={items} onClose={()=>setContextMenu(null)}/>;
     })()}
+    {guitarProCopyFilters&&<Dialog title={t('editor.copy_to_guitar_pro_special')} onClose={()=>setGuitarProCopyFilters(null)}
+      actions={<><button type="button" onClick={()=>setGuitarProCopyFilters(null)}>{t('dialog.cancel')}</button><button type="button" onClick={()=>{setGuitarProCopyFilters(null);void copyToGuitarPro('multiTrack',guitarProCopyFilters);}}>{t('context_menu.copy')}</button></>}>
+      <p>{t('editor.copy_to_guitar_pro_special_hint')}</p>
+      {(['trackAutomations','sections'] as const).map(key=><label className="check" key={key}><input type="checkbox" checked={guitarProCopyFilters[key]} onChange={event=>setGuitarProCopyFilters({...guitarProCopyFilters,[key]:event.target.checked})}/>{t(key==='trackAutomations'?'editor.guitar_pro_paste_sounds':'editor.filter_sections')}</label>)}
+      {documentBridge.readGuitarProTempo&&<label className="check"><input type="checkbox" checked={guitarProCopyFilters.masterAutomations} onChange={event=>setGuitarProCopyFilters({...guitarProCopyFilters,masterAutomations:event.target.checked})}/>{t('editor.guitar_pro_paste_tempo')}</label>}
+      {guitarProCopyFilters.masterAutomations&&<p>{t('editor.copy_to_guitar_pro_tempo_hint')}</p>}
+    </Dialog>}
+    {guitarProPasteFilters&&<Dialog title={t('editor.guitar_pro_special_paste')} onClose={()=>setGuitarProPasteFilters(null)}
+      actions={<><button type="button" onClick={()=>setGuitarProPasteFilters(null)}>{t('dialog.cancel')}</button>
+        {guitarProPasteFilters.masterAutomations&&documentBridge.chooseGuitarProSourceLayout&&<button type="button" onClick={()=>{setGuitarProPasteFilters(null);void pasteMusic(undefined,true,undefined,guitarProPasteFilters);}}>{t('menu.paste_guitar_pro_source_layout')}</button>}
+        <button type="button" onClick={()=>{setGuitarProPasteFilters(null);void pasteMusic(undefined,false,undefined,guitarProPasteFilters);}}>{t('context_menu.paste')}</button></>}>
+      <p>{t('editor.guitar_pro_special_paste_hint')}</p>
+      {(['trackAutomations','sections','masterAutomations'] as const).map(key=><label className="check" key={key}><input type="checkbox" checked={guitarProPasteFilters[key]} onChange={event=>setGuitarProPasteFilters({...guitarProPasteFilters,[key]:event.target.checked})}/>{t(key==='trackAutomations'?'editor.guitar_pro_paste_sounds':key==='sections'?'editor.filter_sections':'editor.guitar_pro_paste_tempo')}</label>)}
+    </Dialog>}
     {preferencesOpen&&<Dialog title={t('preferences.title')} onClose={()=>setPreferencesOpen(false)} className="workspace-preferences">
         <AudioOutputSettingsPanel playback={player} busy={editBusy}/>
-        <InputPreferencesPanel preferences={inputPrefs} onChange={setInputPrefs} preview={auditionEdits} onPreview={play=>{setAuditionEdits(play);writeAuditionWhileEditing(play);}}/>
+        <InputPreferencesPanel preferences={inputPrefs} onChange={setInputPrefs} guitarProAvailable={!!documentBridge.readGuitarProPhrase} preview={auditionEdits} onPreview={play=>{setAuditionEdits(play);writeAuditionWhileEditing(play);}}/>
         <MidiCapturePanel writeWhilePlaying={inputPrefs.writeWhilePlaying}/>
         <FretlightPanel trackStrings={trackStrings}/>
         <SoundbankSettingsPanel/>
@@ -1659,11 +1901,11 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
     {midiOpen&&onImportConverted&&<MidiImportDialog busy={controlsBusy} currentScore={state.score} selectedTrack={target.track} locked={editLocked} onAudition={auditionTuning} onImport={(name,bytes)=>{const job=onImportConverted(name,bytes);documentAction(job);return job;}} onImportIntoScore={async command=>{const ok=await edit(command,score=>{const chosen=command.targetTrack??Math.max(0,score.tracks.length-1);if(score.tracks[chosen])select({track:chosen,staff:0,bar:0,voice:0,beat:0},score.tracks[chosen].staves[0].tuning.length);});if(!ok){const reason=controller.getState().error;if(reason)throw new Error(reason);}return ok;}} onClose={closeMidi}/>}
     {diOpen&&onImportConverted&&<DiImportDialog busy={controlsBusy} currentScore={state.score} selectedTrack={target.track} locked={editLocked} onAudition={auditionTuning} onImport={(name,bytes)=>{const job=onImportConverted(name,bytes);documentAction(job);return job;}} onImportIntoScore={async command=>{const ok=await edit(command,score=>{const chosen=command.targetTrack??Math.max(0,score.tracks.length-1);if(score.tracks[chosen])select({track:chosen,staff:0,bar:0,voice:0,beat:0},score.tracks[chosen].staves[0].tuning.length);});if(!ok){const reason=controller.getState().error;if(reason)throw new Error(reason);}return ok;}} onClose={closeDi}/>}
     {paletteOpen&&<CommandPalette context={{score:state.score,target,string,canUndo:state.snapshot.canUndo,canRedo:state.snapshot.canRedo,locked:editLocked,scoreHidden:view==='sound',key:{shift:playbackState?.keyTarget??playbackState?.practice.settings.tonality??0,ready:playbackState?.ready??false}}} busy={controlsBusy} onRun={runPalette} onClose={closePalette}/>}
-    {scaleOpen&&<ScaleToolPanel score={state.score} staff={location.staff} selection={musicSelection} busy={state.busy} target={target} beat={location.beat} onEdit={editLocked?undefined:edit} onNote={editLocked?undefined:instrumentEdit} onAudition={auditionHarmony} auditionUnavailable={playbackRunning} onClose={closeModal}/>}
+    {scaleOpen&&<ScaleToolPanel score={state.score} staff={location.staff} selection={musicSelection} busy={state.busy} target={target} beat={location.beat} onEdit={editLocked?undefined:edit} onNote={editLocked?undefined:instrumentEdit} onAudition={auditionHarmony} auditionUnavailable={playbackRunning} onShowOverlay={scale=>{setScaleOverlay(scale);chooseDock(location.staff.tuning.length?'instrument':'keyboard');closeModal();}} onClose={closeModal}/>}
     {tempoBar!==null&&<TempoEditorDialog score={state.score} initialBar={Math.min(tempoBar,state.score.masterBars.length-1)} busy={controlsBusy} locked={editLocked} onApply={command=>edit(command)} onClose={()=>setTempoBar(null)}/>}
-    {drumRemapOpen&&selectedTrack.isPercussion&&<DrumRemapDialog score={state.score} trackIndex={target.track} trackId={trackId} mix={state.settings.mixes[trackId]} busy={controlsBusy} locked={editLocked} onEdit={edit} onClose={()=>setDrumRemapOpen(false)}/>}
+    {drumRemapOpen&&selectedTrack.isPercussion&&<DrumRemapDialog score={state.score} trackIndex={target.track} trackId={trackId} mix={state.settings.mixes[trackId]} busy={controlsBusy} locked={editLocked} refusal={state.error} onEdit={edit} onClose={()=>setDrumRemapOpen(false)}/>}
     {/* Last, so help paints above every dialog it can open over: they share one z-index and the later one wins. */}
     {helpTopic!==null&&<HelpDialog initial={helpTopic} initialSection={helpSection} onClose={closeHelp}/>}
-    <footer className="statusbar">{state.busy?t('status.working'):state.snapshot.dirty?t('status.unsaved'):state.snapshot.path?t('status.saved'):state.snapshot.project.base.kind==='file'?t('status.not_saved'):t('status.new_score')}{pendingFret!==null?<span className="statusbar-pending-fret">{t('editor.pending_fret',{fret:pendingFret})}</span>:<span className="statusbar-path" title={state.snapshot.path??undefined}>{state.snapshot.path?.split(/[\\/]/).at(-1)}</span>}{state.repaired&&<span className="statusbar-note" role="status">{t('status.document_rebuilt')}</span>}{recoveryStatus}<StatusReadout score={state.score} target={target} string={string} noteIndex={noteIndex} selection={musicSelection} indexed={indexed}/></footer>
+    <footer className="statusbar">{state.busy?t('status.working'):state.snapshot.dirty?t('status.unsaved'):state.snapshot.path?t('status.saved'):state.snapshot.project.base.kind==='file'?t('status.not_saved'):t('status.new_score')}{pendingEntryText!==null?<span className="statusbar-pending-fret">{pendingEntryText}</span>:<span className="statusbar-path" title={state.snapshot.path??undefined}>{state.snapshot.path?.split(/[\\/]/).at(-1)}</span>}{state.repaired&&<span className="statusbar-note" role="status">{t('status.document_rebuilt')}</span>}{recoveryStatus}<StatusReadout score={state.score} target={target} string={string} noteIndex={noteIndex} selection={musicSelection} indexed={indexed}/></footer>
   </div>;
 }

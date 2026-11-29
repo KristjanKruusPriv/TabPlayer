@@ -99,3 +99,13 @@ Done in the working tree (nothing staged or committed here):
 - Still for the owner's commit: `git rm --cached .vitest/json/output.json`, and staging the deletions.
 
 Publishing rule (unchanged): push named branches only, never `--all`, `--mirror` or `--tags` unchecked. The two refs under `refs/codex/turn-diffs/checkpoints/` must never be pushed (see item iv above).
+
+## Public repository check · 28 November 2026
+
+GitHub reports that `KristjanKruusRIA/TabPlayer` is public and defaults to `main` at `7fc41c7`. That branch contains `THIRD_PARTY_NOTICES.md` and lacks `LICENSE`. GitHub reports no detected license. The owner's MIT license, ignore rules, secret scanner and documentation cleanup are on public `develop` at `8a25595`. The old tracked Vitest output is gone from `develop`.
+
+GitHub advertises `main`, `develop`, `feat/gp8-parity` and `feat/musicxml-tempo-offsets`. Both feature heads are ancestors of `develop`. No tags or Codex checkpoint refs were advertised. This check left repository visibility and refs untouched.
+
+The current scan passed across 2,033 tracked files and 58 non-ignored untracked files, with no ignored files still tracked. All 15 scanner tests passed. A separate check applied the same path and text rules to 1,977 changed blob versions in the 297 commits after `94ddd5a`. It detected three local build-folder references in older drum tablature and edit-speed validation notes. The current files use neutral paths. The owner chose to publish the existing history.
+
+The public default branch still needs the approved release update from THE-74 to make the MIT license visible there. Verify the license indicator again after that update.

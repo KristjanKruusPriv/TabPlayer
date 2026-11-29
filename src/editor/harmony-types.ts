@@ -31,6 +31,7 @@ export interface PitchTarget {address:IndexedNoteTarget;pitch:number}
 export interface ChordShapeSearch {maxFret:number;maxSpan:number;limit:number}
 export interface ChordMatch {recipe:ChordRecipe;name:string;bass:number;pitchClasses:number[]}
 export interface ScalePattern {id:string;name:string;intervals:number[];tags:string[]}
+export interface ScaleOverlay {label:string;root:number;pitchClasses:ReadonlySet<number>}
 export interface ScaleMatch {patternId:string;root:number;matched:number;total:number;extra:number}
 export interface HarmonyLibraryEntry {id:string;label:string;chord:HarmonyChord;tuning:number[];capo:number;transposition:number}
 export interface HarmonyLibrary {format:'TabPlayerHarmonyLibrary';version:1;entries:HarmonyLibraryEntry[]}
@@ -52,6 +53,7 @@ export interface ScaleToolPanelProps {
   onNote?:(command:EditCommand,follow:EntryFollow)=>void;
   /** With this, a Play scale control hears the scale ascending; `auditionUnavailable` (the transport is running) leaves it inert. */
   onAudition?:HarmonyAudition;auditionUnavailable?:boolean;
+  onShowOverlay?:(scale:ScaleOverlay)=>void;
 }
 export interface HarmonyTransposePanelProps {score:model.Score;selection:MusicSelection|null;busy:boolean;onEdit:(command:Extract<HarmonyCommand,{type:'transposeHarmony'}>)=>void}
 export interface ChordDiagramPreviewProps {

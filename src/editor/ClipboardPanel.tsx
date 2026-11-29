@@ -18,7 +18,7 @@ function metadata(clip:MusicClip|null):{value:ClipMetadata|null;error:string} {
   }catch{return {value:null,error:'Clipboard content is invalid or unsupported.'};}
 }
 
-export function ClipboardPanel({score,target,selection,clip,busy,locked=false,diagramsDefault=true,onCopy,onCut,onPaste}:ClipboardPanelProps):React.JSX.Element {
+export function ClipboardPanel({score,target,selection,clip,busy,locked=false,diagramsDefault=true,onCopy,onCopyToGuitarPro,onCut,onPaste}:ClipboardPanelProps):React.JSX.Element {
   const { t, lang } = useI18n();
   const payload=useMemo(()=>metadata(clip),[clip]),source=payload.value;
   const [mode,setMode]=useState<ClipboardMode>('singleTrack'),[count,setCount]=useState('1'),[filters,setFilters]=useState(()=>defaults(source?.mode==='multiTrack',diagramsDefault)),[mappings,setMappings]=useState<MappingDraft[]>([]),[error,setError]=useState('');
@@ -58,7 +58,7 @@ export function ClipboardPanel({score,target,selection,clip,busy,locked=false,di
       const track=score.tracks[mapping.track],staffCounts=source.tracks[mapping.sourceTrack].voices;
       if(!track){if(mapping.staffMap.length!==staffCounts.length||mapping.staffMap.some((staff,index)=>staff!==index))throw new Error('A new destination track keeps the copied staff order.');continue;}
       if(mapping.staffMap.length!==staffCounts.length||new Set(mapping.staffMap).size!==mapping.staffMap.length||mapping.staffMap.some(staff=>!index(staff)||!track.staves[staff]))throw new Error('Map every copied staff to a unique existing destination staff.');
-      if(source.kind==='bars'&&mapping.staffMap.some((staff,index)=>(track.staves[staff].bars[target.bar]?.voices.length??0)<staffCounts[index]))throw new Error('The destination must already contain every copied voice.');
+      if(source.mode==='singleTrack'&&source.kind==='bars'&&mapping.staffMap.some((staff,index)=>(track.staves[staff].bars[target.bar]?.voices.length??0)<staffCounts[index]))throw new Error('The destination must already contain every copied voice.');
     }
     if(source.kind==='phrase'&&(destinations[0].track!==target.track||destinations[0].staffMap[0]!==target.staff))throw new Error('Map a phrase to the selected destination staff and voice.');
     const options:PasteOptions={target:{track:target.track,staff:target.staff,bar:target.bar,voice:target.voice,beat:target.beat},destinations,count:repetitions,placement:source.kind==='phrase'?'currentBar':'beforeBar',filters:{...filters,masterAutomations:source.mode==='multiTrack'&&filters.masterAutomations,sections:source.mode==='multiTrack'&&filters.sections}};
@@ -69,7 +69,11 @@ export function ClipboardPanel({score,target,selection,clip,busy,locked=false,di
     <label>{t('editor.copy_cut_mode')}<select value={mode} onChange={event=>{setMode(event.target.value as ClipboardMode);setError('');}}><option value="singleTrack">{t('editor.mode_single_track')}</option><option value="multiTrack">{t('editor.mode_multi_track')}</option></select></label>
     <p>{scope.text}</p>
     {mode==='multiTrack'?<><p>{t('editor.clipboard_multi_hint')}</p><p>{t('editor.clipboard_multi_cut_hint')}</p></>:<p>{t('editor.clipboard_single_hint')}</p>}
-    <div className="editor-actions"><button type="button" disabled={!selection||!!scope.error} onClick={()=>{if(selection&&!scope.error&&!busy)try{onCopy(mode);setError('');}catch(reason){setError(reason instanceof Error?reason.message:String(reason));}}}>{t('editor.copy_music')}</button><button type="button" disabled={locked||!selection||!!scope.error} onClick={()=>selection&&!scope.error&&action(()=>onCut(mode))}>{t('editor.cut_music')}</button></div>
+    <div className="editor-actions">
+      <button type="button" disabled={!selection||!!scope.error} onClick={()=>{if(selection&&!scope.error&&!busy)try{onCopy(mode);setError('');}catch(reason){setError(reason instanceof Error?reason.message:String(reason));}}}>{t('editor.copy_music')}</button>
+      {onCopyToGuitarPro&&<button type="button" disabled={!selection||!!scope.error} onClick={()=>onCopyToGuitarPro(mode)}>{t('menu.copy_to_guitar_pro')}</button>}
+      <button type="button" disabled={locked||!selection||!!scope.error} onClick={()=>selection&&!scope.error&&action(()=>onCut(mode))}>{t('editor.cut_music')}</button>
+    </div>
     {source?<>
       <p>{source.kind==='phrase'?t('editor.paste_phrase_source',{measure:target.bar+1,beat:target.beat+1}):t('editor.paste_bars_source',{measure:target.bar+1})}</p>
       <p>{t('editor.paste_context_hint')}</p>

@@ -1,7 +1,9 @@
+import { readFileSync } from 'node:fs';
 import { expect,it } from 'vitest';
 import { model,Settings } from '@coderline/alphatab';
 import { preparePasteMusic } from './clipboard-paste';
-import { makeMusicClip } from './clipboard-source';
+import { makeMusicClip,readMusicClip,scoreFromMusicClip } from './clipboard-source';
+import { applyRangeEdit } from './range-edits';
 import { music } from './fixtures';
 import { captureNoteLinks,restoreNoteLinks } from './links';
 import { scoreFromJson } from '../model-clone';
@@ -9,18 +11,122 @@ import { setLyricsSource,getLyricsSource } from './lyrics-source';
 import { exportGpInterchange,loadInterchangeScore } from '../interchange/gp';
 import { unzipSync,zipSync,strToU8 } from 'fflate';
 import { rhythmTicks } from './common';
+import { buildPlaybackPlan } from '../audio/plan';
 import type { ClipboardCommand,MusicClip,PasteFilters } from './clipboard-types';
 import { getHarmonyChord,setHarmonyChordSource } from '../harmony/chord-source';
 import type { HarmonyChord } from './harmony-types';
 import { buildDocument,previewEdit } from '../engine';
 import { blankProject } from '../project';
+import { findScoreErrors } from './score-errors';
 
 const all:PasteFilters={diagrams:true,texts:true,timers:true,trackAutomations:true,masterAutomations:false,sections:false};
 const json=(score:model.Score)=>model.JsonConverter.scoreToJson(score);
 function rebuild(score:model.Score){const result=scoreFromJson(json(score),new Settings());restoreNoteLinks(result,captureNoteLinks(score));return result;}
 function command(clip:MusicClip,bar=1):ClipboardCommand{return {type:'pasteMusic',clip,options:{target:{track:0,staff:0,bar,voice:0,beat:0},destinations:[{sourceTrack:0,track:0,staffMap:[0]}],count:1,placement:clip.kind==='bars'?'beforeBar':'currentBar',filters:{...all}}};}
 function bars(score=music(),mode:'singleTrack'|'multiTrack'='singleTrack'){return makeMusicClip(score,{kind:'bars',tracks:[0],firstBar:0,lastBar:1},mode);}
+it('replays older tempo-restoring pastes with their original prefix',()=>{
+  const source=music(),destination=music();
+  source.masterBars[0].tempoAutomations=[model.Automation.buildTempoAutomation(false,0,74,2)];
+  destination.masterBars[0].tempoAutomations=[model.Automation.buildTempoAutomation(true,0,96,2)];
+  destination.masterBars[2].tempoAutomations=[model.Automation.buildTempoAutomation(false,0,176,2)];
+  const edit={...command(bars(source,'multiTrack')),restoreTempoRamp:true as const};
+  edit.options.filters.masterAutomations=true;
+  const pasted=preparePasteMusic(destination,edit).score;
+  expect(pasted.masterBars.map(bar=>bar.tempoAutomations.map(point=>point.value))).toEqual([[96],[74],[],[136],[176],[]]);
+  const withPrefix={...edit,preserveTempoPrefix:true as const};
+  const legacy=preparePasteMusic(destination,withPrefix).score;
+  expect(legacy.masterBars[0].tempoAutomations[1].value).toBeCloseTo(136-40/1920,9);
+  expect(legacy.masterBars[3].tempoAutomations[0].value).toBe(136);
+  const native=preparePasteMusic(destination,{...withPrefix,nativeTempoRamp:true}).score;
+  expect(native.masterBars[0].tempoAutomations[1].value).toBeCloseTo(Math.sqrt(96**2+(176**2-96**2)*(1-1/1920)/2),9);
+  expect(native.masterBars[3].tempoAutomations[0].value).toBeCloseTo(Math.sqrt((96**2+176**2)/2),9);
+});
+
+it('preserves the destination ramp when inserting at its written ending mark',()=>{
+  const source=music(),destination=music();
+  source.masterBars[0].tempoAutomations=[model.Automation.buildTempoAutomation(false,0,74,2)];
+  destination.masterBars[0].tempoAutomations=[model.Automation.buildTempoAutomation(true,0,96,2)];
+  destination.masterBars[2].tempoAutomations=[model.Automation.buildTempoAutomation(false,0,176,2)];
+  const clip=makeMusicClip(source,{kind:'bars',tracks:[0],firstBar:0,lastBar:0},'multiTrack');
+  const edit={...command(clip,2),restoreTempoRamp:true as const,preserveTempoPrefix:true as const,nativeTempoRamp:true as const};
+  edit.options.filters.masterAutomations=true;
+  const pasted=preparePasteMusic(destination,edit).score;
+
+  expect(pasted.masterBars.map(bar=>bar.tempoAutomations.map(point=>[point.ratioPosition,point.value,point.isLinear]))).toEqual([
+    [[0,96,true]],[[1-1/1920,expect.closeTo(Math.sqrt(176**2-(176**2-96**2)/3840),9),false]],[[0,74,false]],[[0,176,false]],[],
+  ]);
+  expect(pasted.masterBars[1].tempoAutomations[0].isVisible).toBe(false);
+});
+
+it('inserts a complete GP8 two-track bar with four voice slots into a one-voice destination',()=>{
+  const settings=new Settings(),destination=music();
+  const source=loadInterchangeScore(readFileSync('src/interchange/fixtures/gp8-clipboard-two-track.gp'),settings);
+  const clip=makeMusicClip(source,{kind:'bars',tracks:[0,1],firstBar:0,lastBar:0},'multiTrack');
+  const edit=command(clip,0);
+  edit.options.destinations.push({sourceTrack:1,track:1,staffMap:[0]});
+  const result=preparePasteMusic(destination,edit);
+  expect(result.addedTracks).toBe(1);
+  const read=(score:model.Score)=>score.tracks.map(track=>track.staves[0].bars[0].voices.map(voice=>
+    voice.beats.flatMap(beat=>beat.notes.map(note=>[note.realValue,beat.playbackDuration]))));
+  expect(read(result.score)).toEqual(read(source));
+  expect(result.score.tracks[0].staves[0].bars[1].voices.slice(1).map(v=>v.beats.every(b=>b.isEmpty))).toEqual([true,true,true]);
+  expect(read(loadInterchangeScore(exportGpInterchange(result.score,settings),settings))).toEqual(read(source));
+});
 function phrase(score=music(),last=1){return makeMusicClip(score,{kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick:(last+1)*960},lanes:[{track:0,staff:0,voice:0}]}},'singleTrack');}
+it.each([false,true])('replays exact triplet paste padding with a later note in the same measure (%s)',sameMeasure=>{
+  const source=music(),staff=source.tracks[0].staves[0];
+  Object.assign(staff.bars[0].voices[0].beats[0],{duration:16,tupletNumerator:3,tupletDenominator:2});
+  const clip=makeMusicClip(rebuild(source),{kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick:160},
+    lanes:[{track:0,staff:0,voice:0}]}},'singleTrack');
+  const blank=blankProject(),target={track:0,staff:0,voice:0,bar:sameMeasure?0:1,beat:sameMeasure?1:0};
+  const base=previewEdit(blank,{type:'setNote',target,string:6,fret:11}).project;
+  const pasted=previewEdit(base,command(clip,0));
+  const replay=buildDocument(JSON.parse(JSON.stringify(pasted.project))).score;
+  for(const score of [pasted.score,replay]){
+    const voice=score.tracks[0].staves[0].bars[0].voices[0];
+    expect(voice.beats.map(beat=>beat.playbackDuration)).toEqual(voice.beats.map(beat=>rhythmTicks(beat)));
+    expect(voice.calculateDuration()).toBe(3840);
+    expect(findScoreErrors(score)).toEqual([]);
+    expect(buildPlaybackPlan(score,0).notes.map(note=>note.startTick)).toEqual([0,sameMeasure?960:3840]);
+  }
+});
+it('reattaches a cut phrase’s outgoing slide and hammer-on when the following beat shares the strings',()=>{
+  const source=music(),origin=source.tracks[0].staves[0].bars[0].voices[0].beats;
+  for(const [index,beat] of origin.entries()){
+    beat.notes[0].fret=3+index*2;
+    beat.addNote(Object.assign(new model.Note(),{string:4,fret:2+index*2}));
+  }
+  for(const [from,to] of [[origin[0],origin[1]],[origin[1],origin[2]]]){
+    from.isLegatoOrigin=true;
+    from.notes[0].slideOutType=model.SlideOutType.Legato;
+    from.notes[0].slideTarget=to.notes[0];to.notes[0].slideOrigin=from.notes[0];
+    from.notes[1].isHammerPullOrigin=true;
+    from.notes[1].hammerPullDestination=to.notes[1];to.notes[1].hammerPullOrigin=from.notes[1];
+  }
+  const selection={kind:'range' as const,range:{start:{bar:0,tick:0},end:{bar:0,tick:1920},lanes:[{track:0,staff:0,voice:0}]}};
+  const clip=makeMusicClip(source,selection,'singleTrack',{cut:true});
+  const beats=scoreFromMusicClip(clip).tracks[0].staves[0].bars[0].voices[0].beats;
+  expect(beats.map(beat=>beat.isLegatoOrigin)).toEqual([true,false]);
+  expect(clip.exits).toEqual([
+    {from:beats[1].notes[0].id,kind:'slide',slideOutType:model.SlideOutType.Legato},
+    {from:beats[1].notes[1].id,kind:'hammerPull',slideOutType:null},
+  ]);
+  expect(applyRangeEdit(source,{type:'eraseSelection',selection})).toBe(true);
+  expect(origin.slice(0,2).every(beat=>beat.isRest)).toBe(true);
+  const replay=JSON.parse(JSON.stringify(command(clip,0))) as ClipboardCommand;
+  const pasted=preparePasteMusic(source,replay).score.tracks[0].staves[0].bars[0].voices[0].beats;
+  expect(pasted[0].notes[0].slideTarget).toBe(pasted[1].notes[0]);
+  expect(pasted[0].notes[1].hammerPullDestination).toBe(pasted[1].notes[1]);
+  expect(pasted[1].notes[0].slideTarget).toBe(pasted[2].notes[0]);
+  expect(pasted[1].notes[1].hammerPullDestination).toBe(pasted[2].notes[1]);
+  expect(pasted[2].notes[0].slideOrigin).toBe(pasted[1].notes[0]);
+  expect(pasted[2].notes[1].hammerPullOrigin).toBe(pasted[1].notes[1]);
+  origin[2].notes=[];
+  const withGap=preparePasteMusic(source,replay).score.tracks[0].staves[0].bars[0].voices[0].beats;
+  expect(withGap[1].notes[0].slideTarget).toBeNull();
+  expect(withGap[1].notes[1].hammerPullDestination).toBeNull();
+  expect(()=>readMusicClip({...clip,exits:[{...clip.exits![0],from:beats[0].notes[0].id}]})).toThrow(/phrase end/i);
+});
 function rests(score:model.Score,bar:number,from=0){for(const beat of score.tracks[0].staves[0].bars[bar].voices[0].beats.slice(from)){beat.notes=[];beat.isEmpty=false;}return rebuild(score);}
 const auto=(type:model.AutomationType,value:number,ratioPosition=0)=>Object.assign(new model.Automation(),{type,value,ratioPosition});
 function richChord(staff:model.Staff,value:HarmonyChord={name:'C',nameMode:'theory',recipe:{root:{step:0,alteration:0},formula:'major',alterations:[],omissions:[],bass:null},firstFret:1,frets:[0,1,0,2,3,-1],fingers:[-2,1,-2,2,3,-2],barreFrets:[],showName:true,showDiagram:true,showFingering:true}) {const chord=Object.assign(new model.Chord(),{name:value.name,firstFret:value.firstFret,strings:[...value.frets],barreFrets:[...value.barreFrets],showName:value.showName,showDiagram:value.showDiagram,showFingering:value.showFingering});staff.addChord('rich',chord);staff.bars[0].voices[0].beats[0].chordId='rich';setHarmonyChordSource(chord,value);return value;}
@@ -76,6 +182,22 @@ it('copies multitrack master structure and restores original suffix tempo',()=>{
   expect(result.masterBars[1].tempoAutomations[0].value).toBe(160);expect(result.masterBars[3].tempoAutomations.at(-1)?.value).toBe(destination.tempo);
 });
 
+it('keeps explicit staff barlines in multitrack paste and exports a shared double barline',()=>{
+  const source=music(),destination=music(),styles=model.BarLineStyle;
+  source.tracks[0].staves[0].bars[0].barLineRight=styles.LightLight;
+  source.tracks[0].staves[0].bars[1].barLineLeft=styles.Dotted;
+  destination.tracks[0].staves[0].bars[1].barLineRight=styles.Dashed;
+  const pasted=preparePasteMusic(destination,command(bars(source,'multiTrack'))).score;
+  const staff=pasted.tracks[0].staves[0];
+
+  expect(staff.bars[1].barLineRight).toBe(styles.LightLight);
+  expect(staff.bars[2].barLineLeft).toBe(styles.Dotted);
+  expect(staff.bars[3].barLineRight).toBe(styles.Dashed);
+  const settings=new Settings();
+  const exported=loadInterchangeScore(exportGpInterchange(pasted,settings),settings);
+  expect(exported.masterBars.map(bar=>bar.isDoubleBar)).toEqual([false,true,false,false,false,false]);
+});
+
 it('fills a rest suffix, reuses a rest bar, and inserts once before untouched music',()=>{
   let destination=rests(music(),0,1);destination=rests(destination,1);const oldNotes=destination.tracks[0].staves[0].bars[2].voices[0].beats.map(beat=>beat.notes[0].id),edit=command(phrase(),0);edit.options.target.beat=1;edit.options.count=5;
   const result=preparePasteMusic(destination,edit);
@@ -84,8 +206,60 @@ it('fills a rest suffix, reuses a rest bar, and inserts once before untouched mu
   expect(result.score.tracks[0].staves[0].bars[2].voices[0].beats.at(-1)?.notes).toHaveLength(0);
 });
 
-it('rejects free time, too-long beat and absent mappings without mutation',()=>{
-  for(const change of ['free','long','mapping'] as const){let destination=rests(music(),0);const edit=command(phrase(),0);if(change==='free')destination.masterBars[0].isFreeTime=true;if(change==='long'){const source=music(),voice=source.tracks[0].staves[0].bars[0].voices[0];source.masterBars[0].timeSignatureNumerator=8;voice.beats.splice(1);voice.beats[0].duration=-2;edit.clip=makeMusicClip(rebuild(source),{kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick:7680},lanes:[{track:0,staff:0,voice:0}]}},'singleTrack');}if(change==='mapping')edit.options.destinations[0].staffMap=[9];const before=json(destination);expect(()=>preparePasteMusic(destination,edit)).toThrow();expect(json(destination)).toBe(before);}
+it('pastes into a short free-time measure without padding it to the nominal meter',()=>{
+  const destination=music(),voice=destination.tracks[0].staves[0].bars[0].voices[0];
+  destination.masterBars[0].isFreeTime=true;
+  voice.beats.splice(3);
+  voice.beats[2].notes=[];
+  const source=music();source.tracks[0].staves[0].bars[0].voices[0].beats[0].notes[0].fret=7;
+  const edit=command(phrase(source,0),0);edit.options.target.beat=1;
+  const {score,barMap}=preparePasteMusic(rebuild(destination),edit),output=score.tracks[0].staves[0].bars[0].voices[0];
+  expect(output.beats.map(beat=>[rhythmTicks(beat),beat.notes.map(note=>note.fret)])).toEqual([[960,[3]],[960,[7]],[960,[]]]);
+  expect(barMap.inserted).toEqual([]);
+});
+
+it('extends a free-time measure past its nominal meter without replacing the next measure',()=>{
+  const source=music(),lead=source.tracks[0].staves[0].bars[0].voices[0].beats[0];
+  lead.dots=1;lead.notes[0].fret=7;
+  const clip=makeMusicClip(rebuild(source),{kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick:1440},lanes:[{track:0,staff:0,voice:0}]}},'singleTrack');
+  const destination=music();destination.masterBars[0].isFreeTime=true;
+  const edit=command(clip,0);edit.options.target.beat=3;
+  const {score,barMap}=preparePasteMusic(destination,edit),settings=new Settings();
+  const reopened=loadInterchangeScore(exportGpInterchange(score,settings),settings),bars=reopened.tracks[0].staves[0].bars;
+  expect(reopened.masterBars.map(bar=>bar.isFreeTime)).toEqual([true,false,false,false]);
+  expect(bars[0].voices[0].beats.map(beat=>[beat.playbackStart,beat.playbackDuration,beat.notes[0].fret])).toEqual([[0,960,3],[960,960,3],[1920,960,3],[2880,1440,7]]);
+  expect(bars[1].voices[0].beats.map(beat=>beat.notes[0].fret)).toEqual([3,3,3,3]);
+  expect(barMap.inserted).toEqual([]);
+  const plan=buildPlaybackPlan(reopened,0);
+  expect(plan.notes.some(note=>note.startTick===2880&&note.endTick===4320)).toBe(true);
+  expect(plan.occurrences[1].startTick).toBe(3840);
+});
+
+it('continues a phrase from a measured bar into an empty free-time bar',()=>{
+  const destination=music(),voice=destination.tracks[0].staves[0].bars[1].voices[0];
+  destination.masterBars[1].isFreeTime=true;
+  voice.beats.splice(1);voice.beats[0].notes=[];voice.beats[0].isEmpty=true;
+  const edit=command(phrase(),0);edit.options.target.beat=3;
+  const {score,barMap}=preparePasteMusic(rebuild(destination),edit);
+  const written=score.tracks[0].staves[0].bars[1].voices[0].beats;
+  expect(written.map(beat=>[rhythmTicks(beat),beat.notes.length])).toEqual([[960,1]]);
+  expect(barMap.inserted).toEqual([]);
+});
+
+it('refuses a pasted controller past the exportable meter position without modifying the destination',()=>{
+  const source=music(),destination=music();
+  source.tracks[0].staves[0].bars[0].voices[0].beats[0].automations.push(auto(model.AutomationType.Volume,7,.375));
+  destination.masterBars[0].isFreeTime=true;
+  const edit=command(phrase(source),0);edit.options.target.beat=3;
+  const before=json(destination);
+  expect(()=>preparePasteMusic(destination,edit)).toThrow(/track automation.*nominal meter/i);
+  expect(json(destination)).toEqual(before);
+  edit.options.filters.trackAutomations=false;
+  expect(preparePasteMusic(destination,edit).score.tracks[0].staves[0].bars[0].voices[0].beats).toHaveLength(5);
+});
+
+it('rejects a too-long beat in a measured destination and absent mappings without mutation',()=>{
+  for(const change of ['long','mapping'] as const){let destination=rests(music(),0);const edit=command(phrase(),0);if(change==='long'){const source=music(),voice=source.tracks[0].staves[0].bars[0].voices[0];source.masterBars[0].timeSignatureNumerator=8;voice.beats.splice(1);voice.beats[0].duration=-2;edit.clip=makeMusicClip(rebuild(source),{kind:'range',range:{start:{bar:0,tick:0},end:{bar:0,tick:7680},lanes:[{track:0,staff:0,voice:0}]}},'singleTrack');}if(change==='mapping')edit.options.destinations[0].staffMap=[9];const before=json(destination);expect(()=>preparePasteMusic(destination,edit)).toThrow();expect(json(destination)).toBe(before);}
 });
 
 it('overwrites sounding destination notes, preserves prefix and sounding suffix, and detaches severed links',()=>{
@@ -344,7 +518,7 @@ it('appends a track when every free MIDI channel is taken',()=>{
   expect(added.primaryChannel).toBeGreaterThanOrEqual(0);expect(added.primaryChannel).toBeLessThanOrEqual(15);expect(added.primaryChannel).not.toBe(9);
   expect(added.secondaryChannel).toBeLessThanOrEqual(15);expect(added.secondaryChannel).not.toBe(9);
 });
-it('rejects pasting a multi-voice phrase when destination lacks the required voices',()=>{
+it('adds the missing voice along the destination staff for a multi-voice phrase',()=>{
   const source=music(),staff=source.tracks[0].staves[0];
   for(const bar of staff.bars){
     const voice1=new model.Voice();
@@ -373,5 +547,8 @@ it('rejects pasting a multi-voice phrase when destination lacks the required voi
     },
   };
 
-  expect(()=>preparePasteMusic(destination,edit)).toThrow('The destination must already contain every copied voice.');
+  const result=preparePasteMusic(destination,edit).score.tracks[0].staves[0];
+  expect(result.bars.every(bar=>bar.voices.length===2)).toBe(true);
+  expect(result.bars[1].voices[1].beats.flatMap(beat=>beat.notes.map(note=>note.fret))).toEqual([10,11]);
+  expect(destination.tracks[0].staves[0].bars.every(bar=>bar.voices.length===1)).toBe(true);
 });

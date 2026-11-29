@@ -11,22 +11,22 @@ beforeEach(() => resetInstrumentViewPreferencesSync());
 afterEach(() => { setNativeSettingsBridge(null); resetInstrumentViewPreferencesSync(); });
 
 it('restores the options from the native settings after the browser profile was reset, and tells the open views', async () => {
-  const storage = memory(), { bridge, put } = bridgeWith({ ...persisted, leftHanded: true, noteNames: 'letter', neck: 'bass', expanded: true, focus: 'bar' });
+  const storage = memory(), { bridge, put } = bridgeWith({ ...persisted, leftHanded: true, noteNames: 'letter', neck: 'bass', expanded: true, focus: 'bar', mode: 'both' });
   setNativeSettingsBridge(bridge); const heard = vi.fn(); const stop = subscribeInstrumentViewPreferences(heard);
   expect(readInstrumentViewPreferences(storage).leftHanded).toBe(false);
   await syncInstrumentViewPreferencesFromNative(storage);
-  expect(readInstrumentViewPreferences(storage)).toMatchObject({ leftHanded: true, noteNames: 'letter', neck: 'bass', expanded: true, focus: 'bar' });
+  expect(readInstrumentViewPreferences(storage)).toMatchObject({ leftHanded: true, noteNames: 'letter', neck: 'bass', expanded: true, focus: 'bar', mode: 'both' });
   expect(heard).toHaveBeenCalledTimes(1); expect(put).not.toHaveBeenCalled(); stop();
 });
 
 it('keeps a choice made before the native settings arrived, and sends the merged record once', async () => {
   const storage = memory(), { bridge, put } = bridgeWith({ ...persisted, noteNames: 'letter', focus: 'next' });
   setNativeSettingsBridge(bridge);
-  expect(writeInstrumentViewPreferences({ leftHanded: true }, storage)).toBe(true);
+  expect(writeInstrumentViewPreferences({ leftHanded: true, mode: 'keys' }, storage)).toBe(true);
   expect(put).not.toHaveBeenCalled();
   await syncInstrumentViewPreferencesFromNative(storage);
   expect(readInstrumentViewPreferences(storage)).toMatchObject({ leftHanded: true, noteNames: 'letter', focus: 'next' });
-  await flush(); expect(put).toHaveBeenCalledTimes(1); expect(put).toHaveBeenCalledWith({ ...persisted, leftHanded: true, noteNames: 'letter', focus: 'next' });
+  await flush(); expect(put).toHaveBeenCalledTimes(1); expect(put).toHaveBeenCalledWith({ ...persisted, leftHanded: true, noteNames: 'letter', focus: 'next', mode: 'keys' });
 });
 
 it('moves an existing browser record to the native settings once, repairing a damaged one', async () => {
@@ -83,6 +83,26 @@ it('a failing native write does not fail the choice', async () => {
 // Review fixes: a failed native save is never forgotten, and native saving does not depend on the browser store.
 import { currentInstrumentSettingsProblem, subscribeInstrumentSettingsProblem } from './view-preferences';
 const unsentKey = 'tabplayer.instrumentView.unsent';
+
+it.each(['read', 'write'] as const)('restores a mode chosen before the previous native %s finished', async pending => {
+  const native = { ...persisted, mode: 'guitar', leftHanded: true, noteNames: 'letter' };
+  const storage = memory({ [key]: JSON.stringify({ ...persisted, mode: 'guitar' }) });
+  const waiting = new Promise<never>(() => {});
+  setNativeSettingsBridge({
+    read: pending === 'read' ? () => waiting : async () => ({ instrumentView: native }),
+    put: () => waiting,
+  });
+  const reading = syncInstrumentViewPreferencesFromNative(storage);
+  if (pending === 'write') await reading;
+  writeInstrumentViewPreferences({ mode: 'keys' }, storage);
+
+  resetInstrumentViewPreferencesSync();
+  const { bridge, put } = bridgeWith(native); setNativeSettingsBridge(bridge);
+  await syncInstrumentViewPreferencesFromNative(storage); await flush();
+  expect(readInstrumentViewPreferences(storage)).toMatchObject({ mode: 'keys', leftHanded: true, noteNames: 'letter' });
+  expect(put).toHaveBeenCalledWith({ ...native, mode: 'keys' });
+  expect(storage.data.get(unsentKey)).toBeUndefined();
+});
 
 it('a failed native write leaves an unsent marker, tells the person once, and the next start sends the browser copy over the older native record', async () => {
   const storage = memory(), put = vi.fn(async () => { throw new Error('disk full'); }), bridge = { read: async () => ({ instrumentView: persisted }), put } as unknown as NativeSettingsBridge;

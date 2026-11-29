@@ -939,6 +939,23 @@ it('keeps alphaTab cursor on un-held notation ms when fermatas stretch native pl
   player.destroy();
 });
 
+it('keeps the score cursor and its seeks at the native tick during progressive playback',async()=>{
+  const project=blankProject();
+  project.edits.push({type:'replaceTempoAutomations',points:[{bar:0,ratio:0,bpm:80,linear:true},{bar:2,ratio:0,bpm:160,linear:false}]});
+  const {player,bridge,emit}=fixture();
+  await player.loadDocument(project,buildDocument(project));
+  const output={handler:undefined as undefined|{backingTrackDuration:number;seekTo:(ms:number)=>void},updatePosition:vi.fn()};
+  const api={player:{output,updateSyncPoints:vi.fn()},playerReady:{on:vi.fn(),off:vi.fn()},play:vi.fn(),pause:vi.fn()} as unknown as Parameters<typeof player.attachView>[0];
+  player.attachView(api);
+  const seconds=480/(80+Math.sqrt(16000));
+  emit({playing:true,tick:3840,seconds});
+  expect(player.getState().time).toBeCloseTo(seconds*1000,7);
+  expect(output.updatePosition).toHaveBeenLastCalledWith(3000);
+  output.handler!.seekTo(3000);
+  expect(bridge.command).toHaveBeenLastCalledWith({type:'seekTick',tick:3840,generation:player.generation});
+  player.destroy();
+});
+
 it('resets practice alongside documentSerial on document switch and tracks key-only pending when stepping back',async()=>{
   const {player,bridge,emit}=fixture();const p1=blankProject(),b1=buildDocument(p1);
   await player.loadDocument(p1,b1,0,0);emit();

@@ -88,7 +88,11 @@ describe('scale diagram text safety',()=>{
 describe('a malformed scale diagram property',()=>{
   it('skips the bad item with a warning and keeps the good ones and the file open',()=>{
     const score=music();applyScaleDiagramEdit(score,command(diagram()));applyScaleDiagramEdit(score,command({...diagram(),name:'second'},{...target,bar:1}));
-    const entries=unzipSync(exportGp(score)),xml=strFromU8(entries['Content/score.gpif']);
+    const entries=unzipSync(exportGp(score)),file=new DOMParser().parseFromString(strFromU8(entries['Content/score.gpif']),'application/xml');
+    for(const item of file.querySelectorAll('Tracks > Track > Automations > Automation')){
+      if(item.querySelector('Type')?.textContent==='Diagram')item.remove();
+    }
+    const xml=new XMLSerializer().serializeToString(file);
     const damaged=[
       (text:string)=>text.replace('shape="circle"','shape="star"'),
       (text:string)=>text.replace(/(<Item bar=")1(")/,'$1x$2'),

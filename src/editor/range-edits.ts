@@ -1,14 +1,16 @@
 import { model } from '@coderline/alphatab';
-import type { FingeringPlacement,RangeCommand,StrokeDirection,StrokeTechnique } from './range-types';
+import type { FingeringPlacement,MusicSelection,RangeCommand,StrokeDirection,StrokeTechnique } from './range-types';
 import type { PitchTarget } from './harmony-types';
-import { integer,noteAt } from './common';
+import { beatAtInteriorTick,integer,noteAt } from './common';
 import { allNotes,captureNoteLinks,detachNote } from './links';
-import { planFingering } from './fingering';
+import { fitsTrill,planFingering } from './fingering';
 import { nextLinkedNote } from './techniques';
 import { openStringKey } from './partial-capo';
 import { fretExists, neckFret, plainFret } from './banjo-drone';
 import { resolveSelectionBeats,resolveSelectionNotes } from './range-selection';
-import { applyCutSelection } from './range-cut';
+import { applyCutSelection,splitNoteEditRange } from './range-cut';
+import { detachedCopy } from './clipboard-subdivide';
+import { copyLyricsSources } from './lyrics-source';
 
 function fields(value:object,keys:string[]) {
   if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).length!==keys.length||keys.some(key=>!Object.hasOwn(value,key)))throw new Error('Invalid range command fields.');
@@ -26,7 +28,7 @@ function detachTie(from:model.Note,to:model.Note) {
   from.tieDestination=null;to.tieOrigin=null;to.isTieDestination=false;to.bendOrigin=null;to.isContinuedBend=false;
 }
 type Proposal={string?:number;fret?:number;octave?:number;tone?:number;trillValue?:number;accidentalMode?:model.NoteAccidentalMode};
-function validateRelationships(score:model.Score,selected:Set<model.Note>,proposals:Map<model.Note,Proposal>,transpose:boolean,duplicateTies=false) {
+function validateRelationships(score:model.Score,selected:Set<model.Note>,proposals:Map<model.Note,Proposal>,transpose:boolean,duplicateTies=false,splitPieces?:ReadonlySet<number>) {
   const notes=allNotes(score),lookup=new Map(notes.map(note=>[note.id,note])),detached:{from:model.Note;to:model.Note}[]=[];
   const noteString=(note:model.Note)=>proposals.get(note)?.string??note.string;
   const notePitch=(note:model.Note)=>{
@@ -42,7 +44,9 @@ function validateRelationships(score:model.Score,selected:Set<model.Note>,propos
   };
   for(const link of captureNoteLinks(score)){
     if(link.kind==='slur')continue;const from=lookup.get(link.from)!,to=lookup.get(link.to)!,a=selected.has(from),b=selected.has(to);
-    if(transpose&&link.kind==='tie'&&a!==b){detached.push({from,to});continue;}
+    // A tie introduced by subdivision cannot connect two differently fingered pieces.
+    const splitStringChanged=splitPieces?.has(to.id)&&noteString(from)!==noteString(to);
+    if(link.kind==='tie'&&a!==b&&(transpose||splitStringChanged)){detached.push({from,to});continue;}
     const changed=(note:model.Note)=>noteString(note)!==note.string;
     if(a!==b&&((a&&changed(from))||(b&&changed(to))))throw new Error('A linked note outside the selection prevents changing this string.');
     const sameLane=from.beat.voice.bar.staff===to.beat.voice.bar.staff&&from.beat.voice.index===to.beat.voice.index;
@@ -166,14 +170,7 @@ function untie(note:model.Note) {
   const origin=note.tieOrigin;if(origin?.tieDestination===note)origin.tieDestination=null;
   note.tieOrigin=null;note.isTieDestination=false;note.bendOrigin=null;note.isContinuedBend=false;
 }
-/** Ties every selected note from its origin, or removes the ties into them, as one edit; dead notes are left alone. */
-function applySelectionTies(notes:model.Note[],tied:boolean,retune=false) {
-  if(typeof tied!=='boolean')throw new Error('Choose whether to tie or untie the selection.');
-  if(!tied){
-    const into=notes.filter(note=>note.tieOrigin||note.isTieDestination);
-    if(!into.length)throw new Error('None of the selected notes are tied.');
-    into.forEach(untie);return;
-  }
+function planSelectionTies(notes:model.Note[],retune:boolean) {
   if(notes.some(note=>note.isPercussion||note.beat.voice.bar.staff.isPercussion))throw new Error('Drum hits cannot be tied.');
   const retuned=new Map<model.Note,TiePitch>();
   // Earlier notes are settled first, so a run of selected notes passes one fret along.
@@ -187,12 +184,26 @@ function applySelectionTies(notes:model.Note[],tied:boolean,retune=false) {
     }
     return [origin,note] as const;
   });
+  return {plan,retuned};
+}
+/** Ties every selected note from its origin, or removes the ties into them, as one edit; dead notes are left alone. */
+function applySelectionTies(notes:model.Note[],tied:boolean,retune=false,newPieces?:Set<number>) {
+  if(typeof tied!=='boolean')throw new Error('Choose whether to tie or untie the selection.');
+  if(!tied){
+    const into=notes.filter(note=>note.tieOrigin||note.isTieDestination);
+    if(!into.length)throw new Error('None of the selected notes are tied.');
+    into.forEach(untie);return;
+  }
+  const {plan,retuned}=planSelectionTies(notes,retune),detachLater:model.Note[]=[];
   const planned=new Set(plan.map(([,note])=>note));
   for(const [note,pitch] of retuned){
     const later=note.tieDestination;
     if(!later)continue;
     const kept=pitchOf(later,retuned);
-    if(kept.fret!==pitch.fret||kept.harmonicType!==pitch.harmonicType||kept.harmonicValue!==pitch.harmonicValue)throw new Error('Retuning here would break the tie into a later note.');
+    if(kept.fret!==pitch.fret||kept.harmonicType!==pitch.harmonicType||kept.harmonicValue!==pitch.harmonicValue){
+      if(!newPieces?.has(later.id)||planned.has(later))throw new Error('Retuning here would break the tie into a later note.');
+      detachLater.push(later);
+    }
   }
   const changes=plan.filter(([origin,note])=>retuned.has(note)||note.tieOrigin!==origin||origin.tieDestination!==note||!note.isTieDestination);
   if(!changes.length)throw new Error(plan.length?'The selected notes are already tied.':'Select notes to tie.');
@@ -206,12 +217,66 @@ function applySelectionTies(notes:model.Note[],tied:boolean,retune=false) {
       note.accidentalMode=model.NoteAccidentalMode.Default;
     }
   }catch(reason){for(const old of kept)Object.assign(old.note,{fret:old.fret,harmonicType:old.harmonicType,harmonicValue:old.harmonicValue,trillValue:old.trillValue,accidentalMode:old.accidentalMode});throw reason;}
+  detachLater.forEach(untie);
   for(const [origin,note] of changes){untie(note);origin.tieDestination=note;note.tieOrigin=origin;note.isTieDestination=true;}
 }
-export function applyRangeEdit(score:model.Score,command:RangeCommand):boolean {
+function applyExactRetuningTie(score:model.Score,selection:Extract<MusicSelection,{kind:'range'}>) {
+  const notes=resolveSelectionNotes(score,selection),{retuned}=planSelectionTies(notes,true),{range}=selection;
+  const lanes=range.lanes.filter(lane=>{
+    const voice=score.tracks[lane.track].staves[lane.staff].bars[range.end.bar].voices[lane.voice];
+    return beatAtInteriorTick(voice,range.end.tick)?.beat.notes.some(note=>retuned.has(note));
+  });
+  if(!lanes.length){applySelectionTies(notes,true,true);return;}
+  const pieces=splitNoteEditRange(score,{kind:'range',range:{...range,lanes}},'end');
+  applySelectionTies(resolveSelectionNotes(score,selection),true,true,pieces);
+}
+export function applyRangeEdit(score:model.Score,command:RangeCommand,splitPieces?:ReadonlySet<number>):boolean {
   if(!['eraseSelection','cutSelection','transposeSelection','moveSelectionStrings','refingerSelection','setSelectionSustain','setSelectionStrokes','setSelectionTies','tieSelectionToEarlierPitch'].includes(command.type))return false;
-  const keys={eraseSelection:[],cutSelection:[],transposeSelection:['semitones'],moveSelectionStrings:['direction'],refingerSelection:['maxFret'],setSelectionSustain:['strings','kind','enabled'],setSelectionStrokes:['technique','pattern'],setSelectionTies:['tied'],tieSelectionToEarlierPitch:[]}[command.type];fields(command,['type','selection',...keys]);
-  if(command.type==='cutSelection'){applyCutSelection(score,command.selection);return true;}
+  if(command.type==='cutSelection'){
+    const flags=(['splitAllVoices','preserveTremolo','preserveStaccato','preserveDeadSlap','preserveRasgueado','preserveBrush'] as const).filter(key=>Object.hasOwn(command,key));
+    fields(command,['type','selection',...flags]);
+    if(flags.some(key=>command[key]!==true))throw new Error('Invalid range command fields.');
+    if(command.selection.kind==='bars'){
+      if(flags.length!==1||command.preserveDeadSlap!==true)throw new Error('A cut inside a note needs a range of time.');
+      const beats=resolveSelectionBeats(score,command.selection);
+      applyRangeEdit(score,{type:'eraseSelection',selection:command.selection});
+      for(const beat of beats)beat.deadSlapped=false;
+      return true;
+    }
+    applyCutSelection(score,command.selection,command.splitAllVoices,command.preserveTremolo===true,command.preserveStaccato===true,command.preserveDeadSlap===true,command.preserveRasgueado===true,command.preserveBrush===true);return true;
+  }
+  if((command.type==='transposeSelection'||command.type==='moveSelectionStrings'||command.type==='refingerSelection'||command.type==='setSelectionSustain'||command.type==='setSelectionTies'||command.type==='tieSelectionToEarlierPitch')&&Object.hasOwn(command,'exactRange')){
+    const {selection}=command;
+    const extra=command.type==='transposeSelection'?['semitones']:command.type==='moveSelectionStrings'?['direction']:command.type==='refingerSelection'?['maxFret']:
+      command.type==='setSelectionSustain'?['strings','kind','enabled']:command.type==='setSelectionTies'?['tied']:[];
+    fields(command,['type','selection','exactRange',...extra]);
+    if(command.exactRange!==true||selection?.kind!=='range')throw new Error('Exact note edits need a range of time.');
+    if(command.type==='setSelectionTies'&&command.tied!==false){applySelectionTies(resolveSelectionNotes(score,selection),command.tied);return true;}
+    const probe=detachedCopy(score);
+    copyLyricsSources(score,probe);
+    for(const work of [probe,score]){
+      if(command.type==='tieSelectionToEarlierPitch')applyExactRetuningTie(work,selection);
+      else if(command.type==='transposeSelection'){
+        const pieces=splitNoteEditRange(work,selection,'both','transpose');
+        applyRangeEdit(work,{type:command.type,selection,semitones:command.semitones},pieces);
+      }else if(command.type==='moveSelectionStrings'){
+        const pieces=splitNoteEditRange(work,selection,'both');
+        applyRangeEdit(work,{type:command.type,selection,direction:command.direction},pieces);
+      }else if(command.type==='refingerSelection'){
+        const pieces=splitNoteEditRange(work,selection,'both');
+        applyRangeEdit(work,{type:command.type,selection,maxFret:command.maxFret},pieces);
+      }else if(command.type==='setSelectionSustain'){
+        const pieces=splitNoteEditRange(work,selection,'both','sustain');
+        applyRangeEdit(work,{type:command.type,selection,strings:command.strings,kind:command.kind,enabled:command.enabled},pieces);
+      }else{
+        const pieces=splitNoteEditRange(work,selection,'start'),notes=resolveSelectionNotes(work,selection),selected=new Set(notes);
+        // Keep the ties between pieces that together write the original remaining duration.
+        applySelectionTies(notes.filter(note=>!pieces.has(note.id)||!note.tieOrigin||!selected.has(note.tieOrigin)),false);
+      }
+    }
+    return true;
+  }
+  const keys={eraseSelection:[],transposeSelection:['semitones'],moveSelectionStrings:['direction'],refingerSelection:['maxFret'],setSelectionSustain:['strings','kind','enabled'],setSelectionStrokes:['technique','pattern'],setSelectionTies:['tied'],tieSelectionToEarlierPitch:[]}[command.type];fields(command,['type','selection',...keys]);
   const beats=resolveSelectionBeats(score,command.selection),notes=resolveSelectionNotes(score,command.selection),selected=new Set(notes);
   if(command.type==='eraseSelection'){
     for(const note of notes){const beat=note.beat;detachNote(note);beat.removeNote(note);beat.notes.forEach((member,index)=>member.index=index);beat.isEmpty=false;}return true;
@@ -224,7 +289,19 @@ export function applyRangeEdit(score:model.Score,command:RangeCommand):boolean {
     const selection=command.selection,staves=selection.kind==='range'?selection.range.lanes.map(lane=>score.tracks[lane.track].staves[lane.staff]):selection.kind==='bars'?selection.tracks.flatMap(track=>score.tracks[track].staves):notes.map(note=>note.beat.voice.bar.staff);
     for(const staff of new Set(staves))if(staff.isPercussion||!staff.tuning.length||command.strings.some(value=>!integer(value,1,staff.tuning.length)))throw new Error('Choose existing strings on stringed guitar or bass lanes.');
     for(const note of notes)stringed(note);
-    for(const note of notes)if(command.strings.includes(note.string))note[command.kind==='letRing'?'isLetRing':'isPalmMute']=command.enabled;return true;
+    const field=command.kind==='letRing'?'isLetRing':'isPalmMute',affected=new Set(notes.filter(note=>command.strings.includes(note.string)));
+    if(splitPieces){
+      const boundaryTies:{from:model.Note;to:model.Note}[]=[];
+      const value=(note:model.Note)=>affected.has(note)?command.enabled:note[field];
+      for(const note of affected)if(note[field]!==command.enabled){
+        for(const [from,to] of [[note.tieOrigin,note],[note,note.tieDestination]])if(from&&to&&value(from)!==value(to)){
+          if(!splitPieces.has(to.id))throw new Error('An existing tie outside the selection prevents changing sustain here.');
+          boundaryTies.push({from,to});
+        }
+      }
+      for(const {from,to} of boundaryTies)detachTie(from,to);
+    }
+    for(const note of affected)note[field]=command.enabled;return true;
   }
   const proposals=new Map<model.Note,Proposal>();
   if(command.type==='transposeSelection'){
@@ -239,8 +316,13 @@ export function applyRangeEdit(score:model.Score,command:RangeCommand):boolean {
     }
     for(const beat of beats){const moved=beat.notes.filter(note=>selected.has(note)&&note.isStringed);if(!moved.length)continue;const staff=stringed(moved[0]);for(const note of moved)stringed(note);
       let placements=beat.notes.map(note=>({note,string:note.string,fret:note.fret+(selected.has(note)?delta:0)}));
-      if(placements.some(placement=>!integer(placement.fret,0,127)||!(placement.note.isDead||fretExists(staff,placement.string,placement.fret))||candidate(placement.note,placement.string,placement.fret).realValue!==placement.note.realValue+(selected.has(placement.note)?delta:0))||new Set(placements.map(placement=>placement.string)).size!==placements.length)
-        placements=planFingering(staff,beat.notes.map(note=>({note,pitch:note.realValue+(selected.has(note)?delta:0),preferredString:note.string,fixedString:selected.has(note)?null:note.string})),127);
+      const trillValue=(note:model.Note)=>splitPieces?.has(note.id)?proposals.get(note)?.trillValue:undefined;
+      if(placements.some(({note,string,fret})=>{
+        if(!integer(fret,0,127)||!(note.isDead||fretExists(staff,string,fret)))return true;
+        const position=candidate(note,string,fret);
+        return position.realValue!==note.realValue+(selected.has(note)?delta:0)||!fitsTrill(position,trillValue(note));
+      })||new Set(placements.map(placement=>placement.string)).size!==placements.length)
+        placements=planFingering(staff,beat.notes.map(note=>({note,pitch:note.realValue+(selected.has(note)?delta:0),preferredString:note.string,fixedString:selected.has(note)?null:note.string,trillValue:trillValue(note)})),127);
       validatePlacements(placements);for(const placement of placements)if(selected.has(placement.note))Object.assign(proposals.get(placement.note)!,{string:placement.string,fret:placement.fret});
     }
   }else if(command.type==='moveSelectionStrings'){
@@ -256,13 +338,19 @@ export function applyRangeEdit(score:model.Score,command:RangeCommand):boolean {
     for(const beat of beats)validatePlacements(beat.notes.map(note=>({note,string:proposals.get(note)?.string??note.string,fret:proposals.get(note)?.fret??note.fret})));
   }else{
     if(!integer(command.maxFret,1,127))throw new Error('Choose a maximum fret from 1 to 127.');
+    const pinned=new Set(notes.filter(note=>(note.tieOrigin&&!splitPieces?.has(note.id))||
+      (note.tieDestination&&!splitPieces?.has(note.tieDestination.id))||note.hammerPullOrigin||note.hammerPullDestination||note.slideOrigin||note.slideTarget));
+    // If a piece has an original link, keep its selected continuation on the same string.
+    if(splitPieces)for(const note of pinned){
+      if(splitPieces.has(note.id)&&note.tieOrigin&&selected.has(note.tieOrigin))pinned.add(note.tieOrigin);
+      if(note.tieDestination&&splitPieces.has(note.tieDestination.id)&&selected.has(note.tieDestination))pinned.add(note.tieDestination);
+    }
     for(const beat of [...beats].sort((a,b)=>a.voice.bar.index-b.voice.bar.index||a.index-b.index||a.voice.bar.staff.track.index-b.voice.bar.staff.track.index||a.voice.index-b.voice.index)){
       if(!beat.notes.length)continue;const staff=stringed(beat.notes[0]);for(const note of beat.notes)stringed(note);
-      const linked=(note:model.Note)=>!!(note.tieOrigin||note.tieDestination||note.hammerPullOrigin||note.hammerPullDestination||note.slideOrigin||note.slideTarget);
-      const placements=planFingering(staff,beat.notes.map(note=>({note,pitch:note.realValue,preferredString:note.string,fixedString:!selected.has(note)||linked(note)?note.string:null})),command.maxFret);
+      const placements=planFingering(staff,beat.notes.map(note=>({note,pitch:note.realValue,preferredString:note.string,fixedString:!selected.has(note)||pinned.has(note)?note.string:null})),command.maxFret);
       validatePlacements(placements);for(const placement of placements)if(selected.has(placement.note))proposals.set(placement.note,{string:placement.string,fret:placement.fret});
     }
   }
-  const detached=validateRelationships(score,selected,proposals,command.type==='transposeSelection');
+  const detached=validateRelationships(score,selected,proposals,command.type==='transposeSelection',false,splitPieces);
   for(const [note,proposal] of proposals)Object.assign(note,proposal);for(const {from,to} of detached)detachTie(from,to);return true;
 }

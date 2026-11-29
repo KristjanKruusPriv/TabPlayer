@@ -126,8 +126,10 @@ impl AuthoredTempos {
         let (mut min, mut max) = (f64::INFINITY, 0.0_f64);
         for (index, tempo) in plan.tempos.iter().enumerate() {
             if index == 0 || tempo.tick < end {
-                min = min.min(tempo.bpm);
-                max = max.max(tempo.bpm);
+                let next = plan.tempos.get(index + 1);
+                let last = tempo.bpm_at(next, end.min(next.map_or(end, |point| point.tick)));
+                min = min.min(tempo.bpm).min(last);
+                max = max.max(tempo.bpm).max(last);
             }
         }
         Self { min, max }

@@ -85,24 +85,81 @@ pub fn effective_tempos(tempos: &[PlanTempo], fermatas: Option<&[PlanFermata]>) 
     let mut out: Vec<PlanTempo> = Vec::with_capacity(ticks.len());
     let mut tempo_index = 0usize;
     let mut fermata_index = 0usize;
-    for tick in ticks {
+    for (index, &tick) in ticks.iter().enumerate() {
         while tempo_index + 1 < tempos.len() && tempos[tempo_index + 1].tick <= tick {
             tempo_index += 1;
         }
         while fermata_index < fermatas.len() && fermatas[fermata_index].end_tick <= tick {
             fermata_index += 1;
         }
-        let authored = tempos[tempo_index].bpm;
-        let bpm = if fermata_index < fermatas.len() && fermatas[fermata_index].start_tick <= tick {
-            fermata_effective_bpm(authored, fermatas[fermata_index].length)
-        } else {
-            authored
+        let tempo = &tempos[tempo_index];
+        let active = fermatas.get(fermata_index).filter(|f| f.start_tick <= tick);
+        let effective = |bpm| active.map_or(bpm, |f| fermata_effective_bpm(bpm, f.length));
+        let Some(next) = tempos
+            .get(tempo_index + 1)
+            .filter(|_| tempo.ramp_end_bpm.is_some())
+        else {
+            let bpm = effective(tempo.bpm);
+            push_tempo(&mut out, tick, bpm, bpm);
+            continue;
         };
-        if out.last().is_none_or(|last| last.bpm != bpm) {
-            out.push(PlanTempo { tick, bpm });
+        let end_tick = ticks[index + 1];
+        let start = tempo.bpm_at(Some(next), tick);
+        let end = tempo.bpm_at(Some(next), end_tick);
+        let mut point_tick = tick;
+        let mut point_bpm = effective(start);
+        if let Some(fermata) = active {
+            // The fermata's minimum can introduce constant sections within a ramp.
+            let factor = FERMATA_BASE_FACTOR - FERMATA_LENGTH_SLOPE * fermata.length;
+            let mut thresholds = [FERMATA_MIN_BPM, FERMATA_MIN_BPM / factor.max(0.0)];
+            if start > end {
+                thresholds.reverse();
+            }
+            for threshold in thresholds {
+                if threshold <= start.min(end) || threshold >= start.max(end) {
+                    continue;
+                }
+                let fraction = (threshold - start) / (end - start)
+                    * (mean_bpm(threshold, start) / mean_bpm(end, start));
+                let at = tick + (end_tick - tick) * fraction;
+                if at <= point_tick || at >= end_tick {
+                    continue;
+                }
+                let bpm = effective(threshold);
+                push_tempo(&mut out, point_tick, point_bpm, bpm);
+                point_tick = at;
+                point_bpm = bpm;
+            }
         }
+        push_tempo(&mut out, point_tick, point_bpm, effective(end));
     }
     out
+}
+
+fn push_tempo(tempos: &mut Vec<PlanTempo>, tick: f64, bpm: f64, end_bpm: f64) {
+    let ramp_end_bpm = (bpm != end_bpm).then_some(end_bpm);
+    if ramp_end_bpm.is_some()
+        || tempos
+            .last()
+            .is_none_or(|last| last.ramp_end_bpm.is_some() || last.bpm != bpm)
+    {
+        tempos.push(PlanTempo {
+            tick,
+            bpm,
+            ramp_end_bpm,
+        });
+    }
+}
+
+fn mean_bpm(a: f64, b: f64) -> f64 {
+    a / 2.0 + b / 2.0
+}
+
+fn ramp_bpm(start: f64, end: f64, fraction: f64) -> f64 {
+    if start == end {
+        return start;
+    }
+    (start * (1.0 - fraction).sqrt()).hypot(end * fraction.sqrt())
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -125,6 +182,18 @@ pub struct PlanTrack {
 pub struct PlanTempo {
     pub tick: f64,
     pub bpm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ramp_end_bpm: Option<f64>,
+}
+impl PlanTempo {
+    pub fn bpm_at(&self, next: Option<&Self>, tick: f64) -> f64 {
+        if let (Some(end_bpm), Some(next)) = (self.ramp_end_bpm, next) {
+            let fraction = ((tick - self.tick) / (next.tick - self.tick)).clamp(0.0, 1.0);
+            ramp_bpm(self.bpm, end_bpm, fraction)
+        } else {
+            self.bpm
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -307,13 +376,19 @@ impl PlaybackPlan {
             }
         }
         let mut prior = -1.0;
-        for t in &self.tempos {
+        for (index, t) in self.tempos.iter().enumerate() {
             if !nonnegative(t.tick)
                 || t.tick <= prior
                 || t.tick > self.duration_tick
                 || !t.bpm.is_finite()
                 || t.bpm <= 0.0
                 || !(60.0 / (t.bpm * self.ppq as f64)).is_finite()
+                || t.ramp_end_bpm.is_some_and(|end| {
+                    index + 1 == self.tempos.len()
+                        || !end.is_finite()
+                        || end <= 0.0
+                        || !(60.0 / (end * self.ppq as f64)).is_finite()
+                })
             {
                 return Err(invalid());
             }
@@ -552,9 +627,18 @@ impl PlaybackPlan {
 }
 #[derive(Clone, Debug)]
 struct TempoSegment {
-    tick: f64,
+    tempo: PlanTempo,
     seconds: f64,
     seconds_per_tick: f64,
+}
+impl TempoSegment {
+    fn elapsed_at(&self, tick: f64, next: Option<&PlanTempo>) -> f64 {
+        let mut elapsed = (tick - self.tempo.tick) * self.seconds_per_tick;
+        if self.tempo.ramp_end_bpm.is_some() {
+            elapsed *= self.tempo.bpm / mean_bpm(self.tempo.bpm, self.tempo.bpm_at(next, tick));
+        }
+        elapsed
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Timeline {
@@ -581,7 +665,11 @@ impl Timeline {
         let normal = 60.0 / (bpm * ppq as f64);
         if fermatas[0].start_tick > 0.0 {
             self.segments.push(TempoSegment {
-                tick: 0.0,
+                tempo: PlanTempo {
+                    tick: 0.0,
+                    bpm,
+                    ramp_end_bpm: None,
+                },
                 seconds: 0.0,
                 seconds_per_tick: normal,
             });
@@ -589,18 +677,27 @@ impl Timeline {
         for (i, f) in fermatas.iter().enumerate() {
             let eff = fermata_effective_bpm(bpm, f.length);
             let spt = 60.0 / (eff * ppq as f64);
-            let seconds = self.segments.last().map_or(0.0, |p| {
-                p.seconds + (f.start_tick - p.tick) * p.seconds_per_tick
-            });
+            let seconds = self
+                .segments
+                .last()
+                .map_or(0.0, |p| p.seconds + p.elapsed_at(f.start_tick, None));
             self.segments.push(TempoSegment {
-                tick: f.start_tick,
+                tempo: PlanTempo {
+                    tick: f.start_tick,
+                    bpm: eff,
+                    ramp_end_bpm: None,
+                },
                 seconds,
                 seconds_per_tick: spt,
             });
             if i + 1 == fermatas.len() || fermatas[i + 1].start_tick > f.end_tick {
                 let end_seconds = seconds + (f.end_tick - f.start_tick) * spt;
                 self.segments.push(TempoSegment {
-                    tick: f.end_tick,
+                    tempo: PlanTempo {
+                        tick: f.end_tick,
+                        bpm,
+                        ramp_end_bpm: None,
+                    },
                     seconds: end_seconds,
                     seconds_per_tick: normal,
                 });
@@ -616,9 +713,9 @@ impl Timeline {
         for t in tempos {
             let seconds = segments
                 .last()
-                .map_or(0.0, |p| p.seconds + (t.tick - p.tick) * p.seconds_per_tick);
+                .map_or(0.0, |p| p.seconds + p.elapsed_at(t.tick, Some(t)));
             segments.push(TempoSegment {
-                tick: t.tick,
+                tempo: t.clone(),
                 seconds,
                 seconds_per_tick: 60.0 / (t.bpm * ppq as f64),
             });
@@ -629,10 +726,10 @@ impl Timeline {
         let tick = tick.max(0.0);
         let i = self
             .segments
-            .partition_point(|s| s.tick <= tick)
+            .partition_point(|s| s.tempo.tick <= tick)
             .saturating_sub(1);
         let s = &self.segments[i];
-        s.seconds + (tick - s.tick) * s.seconds_per_tick
+        s.seconds + s.elapsed_at(tick, self.segments.get(i + 1).map(|next| &next.tempo))
     }
     pub fn seconds_to_tick(&self, seconds: f64) -> f64 {
         let seconds = seconds.max(0.0);
@@ -641,6 +738,46 @@ impl Timeline {
             .partition_point(|s| s.seconds <= seconds)
             .saturating_sub(1);
         let s = &self.segments[i];
-        s.tick + (seconds - s.seconds) / s.seconds_per_tick
+        let elapsed = seconds - s.seconds;
+        if let (Some(end_bpm), Some(next)) = (s.tempo.ramp_end_bpm, self.segments.get(i + 1)) {
+            let fraction = elapsed / (next.seconds - s.seconds);
+            let bpm = (1.0 - fraction) * s.tempo.bpm + fraction * end_bpm;
+            return s.tempo.tick
+                + fraction
+                    * (next.tempo.tick - s.tempo.tick)
+                    * (mean_bpm(s.tempo.bpm, bpm) / mean_bpm(s.tempo.bpm, end_bpm));
+        }
+        s.tempo.tick + elapsed / s.seconds_per_tick
+    }
+}
+
+#[cfg(test)]
+mod tempo_tests {
+    use super::*;
+
+    #[test]
+    fn progressive_tempo_round_trips_at_native_click_times() {
+        let plan: PlaybackPlan = serde_json::from_value(serde_json::json!({
+            "generation": 1, "ppq": 960, "durationTick": 23040, "durationMs": 12500,
+            "tracks": [{"id": "click", "program": 0, "percussion": false}], "occurrences": [], "notes": [], "midi": [],
+            "tempos": [
+                {"tick": 0, "bpm": 80, "rampEndBpm": 160}, {"tick": 7680, "bpm": 160},
+                {"tick": 11520, "bpm": 160, "rampEndBpm": 80}, {"tick": 19200, "bpm": 80}
+            ]
+        })).unwrap();
+        let timeline = Timeline::new(&plan).unwrap();
+        let midpoint_bpm = 16000.0_f64.sqrt();
+        for (tick, seconds) in [
+            (0.0, 0.0),
+            (3840.0, 480.0 / (80.0 + midpoint_bpm)),
+            (7680.0, 4.0),
+            (11520.0, 5.5),
+            (15360.0, 5.5 + 480.0 / (160.0 + midpoint_bpm)),
+            (19200.0, 9.5),
+            (23040.0, 12.5),
+        ] {
+            assert!((timeline.tick_to_seconds(tick) - seconds).abs() < 1e-9);
+            assert!((timeline.seconds_to_tick(seconds) - tick).abs() < 1e-8);
+        }
     }
 }

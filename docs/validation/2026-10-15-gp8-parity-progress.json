@@ -79,17 +79,17 @@
     },
     "current_dispositions": {
       "implemented": 102,
-      "partial": 146,
+      "partial": 147,
       "missing": 1,
-      "unverified": 6,
+      "unverified": 5,
       "out_of_scope": 3
     },
     "evidence_reviewed_total": 203,
     "evidence_reviewed": {
       "implemented": 60,
-      "partial": 138,
+      "partial": 139,
       "missing": 0,
-      "unverified": 5
+      "unverified": 4
     },
     "baseline_not_reaudited_total": 55,
     "baseline_not_reaudited": {
@@ -99,12 +99,12 @@
       "unverified": 1,
       "out_of_scope": 3
     },
-    "status_changed_total": 154,
+    "status_changed_total": 155,
     "transition_counts": {
       "missing -> implemented": 41,
       "missing -> partial": 101,
       "partial -> implemented": 10,
-      "unverified -> partial": 2
+      "unverified -> partial": 3
     },
     "out_of_scope_changes": {
       "total": 3,
@@ -116,7 +116,7 @@
       "transition_counts": {
         "missing -> out_of_scope": 3
       },
-      "note": "Decided by the owner on 2026-11-14. These carried rows were not re-audited, so they are not part of status_changed_total (154), evidence_reviewed_total or transition_counts, which describe the 203 evidence-reviewed rows only."
+      "note": "Decided by the owner on 2026-11-14. These carried rows were not re-audited, so they are not part of status_changed_total (155), evidence_reviewed_total or transition_counts, which describe the 203 evidence-reviewed rows only."
     }
   },
   "evidence": {
@@ -195,7 +195,7 @@
     "clipboard_scope": {
       "path": "docs/validation/2026-11-13-gp8-clipboard-scope.md",
       "start_line": 1,
-      "end_line": 44,
+      "end_line": 78,
       "kind": "validation_report"
     },
     "clipboard_limits": {
@@ -2310,6 +2310,12 @@
       "end_line": 124,
       "kind": "validation_report"
     },
+    "native_gp8_acceptance_review": {
+      "path": "docs/validation/2026-11-28-gp8-acceptance-run.md",
+      "start_line": 102,
+      "end_line": 118,
+      "kind": "validation_report"
+    },
     "symbol_editing_behavior": {
       "path": "docs/validation/2026-10-31-gp8-symbol-editing.md",
       "start_line": 5,
@@ -2738,6 +2744,7 @@
     "docs/validation/2026-10-31-gp8-tempo-units.md": "3f4e6b5168502a0dc0cc67fe7684461912c62f6e3954927acfc4aa158a72e5d4",
     "docs/validation/2026-10-31-gp8-gp-curves.md": "45823b9176ec27a666329ce23765d1749f58529577997577621ac981fa4b0e8e",
     "docs/validation/2026-10-31-gp8-field-matrix.md": "610f0a271365842007df298e5783bc9913d1319de7d8359411dbfa64be386bcc",
+    "docs/validation/2026-11-28-gp8-acceptance-run.md": "a448559cdba197c2aeb55907424494fbd00ca3a49b58ac3a468e87c4746ae23c",
     "docs/validation/2026-10-31-gp8-symbol-editing.md": "3861b1a49396e4e833e7512176e706ef917f534655a55d3802dca1e87dc1211b",
     "docs/validation/2026-10-31-gp8-buzz-roll.md": "c47ccf1e8b77dce7f4120403e1bd02446bfe1ae0443ff4aa7aba7c1f77368e20"
   },
@@ -4480,8 +4487,8 @@
       "runtime_rechecked": false,
       "historical_status": "missing",
       "current_status": "partial",
-      "current_behavior": "Half-open tick ranges, indexed multi-note sets and whole-bar multi-track selections support reverse/drag/keyboard selection and transactional edits across lanes. A range edge inside a sustained beat copies exactly the selected time as tied pieces of plain or dotted written lengths; bent, trilled, dead, whammy, overridden-length and free-time beats, and cut points with no plain written length, are refused. Cut splits a held note when a range edge falls inside it in the lane the range was shaped on (one `cutSelection` edit, one undo); a range can now end inside a note with Alt+Shift+period and comma, which move its end by the entry duration, the band and the summary showing the true end (driven in the desktop test build, 2026-11-14).",
-      "remaining_gap": "A range can only start on an attack: a start edge inside a note is reachable through the API only, and the end edge needs the new keys. The end-moving gesture is refused in page layouts. Edits that act on whole notes (transpose, ties, strokes and the like) are refused for a range that ends inside a note. A range edge inside a note of another voice or track is refused for Cut.",
+      "current_behavior": "Half-open tick ranges, indexed multi-note sets and whole-bar multi-track selections support reverse/drag/keyboard selection and transactional edits across lanes. A range edge inside a sustained beat copies exactly the selected time as tied pieces of plain or dotted written lengths; bent, trilled, dead, whammy, overridden-length and free-time beats, and cut points with no plain written length, are refused. Cut splits held notes at the range edges in all selected voices of one staff (one `cutSelection` edit, one undo). The Windows preview verified the cut material on the MIDI clipboard, the shortened lower note in an exported GP score, and both voices after Undo. In the Windows desktop test build, Alt+comma/period moves the start and Alt+Shift+comma/period moves the end by the entry duration. Both edges can sit inside a held note in screen and page layouts. Existing handles also snap inside measured beats by the entry duration. Mouse-adjusted selections passed Copy, Cut and Undo in Parchment and Vertical page. The Windows desktop regression measured the half-note highlight and checked the exported cut in parchment, vertical page, horizontal page and grid. Cutting the last quarter of a half note left the first quarter, and copying that tail into Guitar Pro 8 build 18 produced one quarter at the correct pitch.",
+      "remaining_gap": "Operations on whole notes require beat-aligned edges in every selected voice. The Windows preview refused Transpose and keyboard Tie when the selected upper quarter bisected the lower half note. Extending the range to close on the half note transposed exactly the three selected notes once. An export after one Undo matched both original voices. Copy to Guitar Pro expands selections spanning tracks or staves to complete bars, matching the GP8 All-Track Copy control. TabPlayer single-track phrases use one staff.",
       "current_evidence": [
         "range",
         "range_validation",
@@ -4679,7 +4686,7 @@
       "historical_status": "missing",
       "current_status": "partial",
       "current_behavior": "Single-track phrases (supporting up to 4 simultaneous voices) and whole-bar all-voice copy/cut/paste are self-contained across New/Open, with destination context, sounding overwrite, undo and restart replay. Copying from inside a sustained note keeps its dynamics and sustained techniques. Cut through a held note splits it at the range edge (the part inside becomes rests, the rest stays as a shorter note, the clipboard equals Copy's), recorded as one `cutSelection` that older builds cannot open; a cut on beat boundaries still records the plain erase. Since 2026-11-18 a phrase clip remembers which of its first notes were tied from a note before it and which of its last notes were tied to a note after it (optional `held` marker); pasted directly next to a beat with the same pitch on the same string in the same voice, the note is tied, anywhere else it is struck as before. A clip without the marker pastes as before and older recorded pastes replay unchanged (tests only, not run in the desktop app).",
-      "remaining_gap": "Only ties are restored: a slur, slide or hammer-on across the cut edge is still severed; bar clips are not marked, a repeated paste ties only its first start and its last end, and a rest or grace beat next to the paste prevents the tie; a plain Copy of a range that starts or ends on a tied note carries the marker too; the position check of the marker is on the TypeScript side (Rust checks its shape); an older build refuses a project that holds a paste with the marker. Cut refuses bent, trilled, dead, whammy, overridden-length and free-time beats, cuts with no plain written length, and an edge inside a note of another voice or track.",
+      "remaining_gap": "An outgoing slide or hammer-on now reattaches to an available note on the same string in the adjacent beat. Windows preview exports confirmed both links after Cut and Paste and the original after Undo. Native GP8 transfer preserved both the outgoing slide and hammer-on in both directions. The first fretted marker covers every string and outbound landing notes stay outside the copied beats. Saved scores verified the original fingerings, destination music and one-step Undo. TabPlayer-to-TabPlayer paste preserves outgoing lower-voice links across a written rest included in the selection. Native outbound now preserves the tested lower-voice slide and hammer-on across a selected rest when the receiving score is already open, with matching notes and one Undo confirmed. GP8 build 18 crashed when opening a two-voice destination from a single-voice score with the two-voice phrase on the clipboard, including the copy with the links omitted. Opt-in reverse GP8 Paste restored the slide and hammer-on across a lower-voice rest and preserved the original attacks and clipboard sequence. The Windows export contained no marker notes and one Undo matched the destination. A live GP8 build 18 grace-note round trip preserved before-beat and on-beat ornaments, both attacks and the receiver notes. Incoming slides and hammer-ons and incomplete slurs are clipped. Bar clips carry no boundary markers, a repeated paste ties only its first start and its last end, and a rest or grace beat next to the paste prevents the tie; a plain Copy of a range that starts or ends on a tied note carries the marker too; the position check of the marker is on the TypeScript side (Rust checks its shape); an older build refuses a project that holds a paste with the marker. Cut refuses bent, trilled, dead, whammy, overridden-length and free-time beats, and cuts with no plain written length. Copy to Guitar Pro expands selections spanning tracks or staves to complete bars, matching the GP8 All-Track Copy control. TabPlayer single-track phrases use one staff.",
       "current_evidence": [
         "clipboard",
         "clipboard_validation",
@@ -4779,8 +4786,8 @@
       "runtime_rechecked": false,
       "historical_status": "missing",
       "current_status": "partial",
-      "current_behavior": "In-app music clipboard survives New/Open and can paste independently after source replacement; restart replay needs no ambient clipboard.",
-      "remaining_gap": "OS text clipboard (needs a clipboard plugin, a capability and Rust) and MIDI clipboard interchange/independent decoding are absent. The app clipboard itself is intentionally empty after process restart.",
+      "current_behavior": "In-app music clipboard survives New/Open and can paste independently after source replacement; restart replay needs no ambient clipboard. The Windows desktop test build publishes a selected phrase at 480 PPQ as a MIDI file on the system clipboard. Independent MIDI decoding and ordinary Paste in Guitar Pro 8.0.0 build 18 confirmed the selected pitches and durations for an aligned quarter/eighth phrase and a selection starting midway through a held note. With the Windows helper enabled in Preferences, ordinary Paste preserved an eighth, an off-beat quarter and an optional trailing eighth rest copied in Guitar Pro 8 build 18. It returned focus and preserved the Windows clipboard sequence in both runs. With the helper disabled, a newer Guitar Pro copy leaves the score untouched.",
+      "remaining_gap": "The reverse helper was tested on single-voice standard and D-standard guitar phrases. A low D retained its pitch and fingering on a D-standard destination and was refused on a standard guitar. A seven-string phrase also passed both ways with all seven original fingerings, palm mutes, an offbeat quarter and a written rest. For ordinary phrase Paste, the Windows helper avoids the standard guitar scratch score when the destination has a different string count or tuning, a full capo, or a sounding transposition. Live GP8 build 18 phrase tests matched both capo-2 and D-standard pitches and fingerings, and one Undo restored each original score. Saved scores verified the original destination material and one-step Undo. Cross-bar phrases passed with and without a trailing written rest. Direct All-Track Paste from GP8 was verified with two fretted destination tracks and the cursor on the second track, at measures one and two. Undo, focus and the clipboard sequence were preserved. Guitar plus a two-staff piano also passed both ways in the Windows preview and GP8 build 18. The original marker bars and one-step Undo were verified. A matching guitar and standard drum kit passed both ways in the Windows preview and GP8 build 18. Saved scores preserved four distinct drum hits and original bars. Clipboard sequence and one-step Undo passed. The Windows preview also transferred a single two-staff piano track both ways and verified Undo. A two-track repeat group with alternate endings and mixed meters also passed both ways at the destination tempo. GP8 native Paste omitted the source tempo changes and section label in the control. GP8 refused controls with either a different track count or a different staff count. The Windows helper can retry with the explicitly shown destination tracks after the full layout is refused. A live guitar-and-bass paste into tracks one and three of a three-track score preserved the hidden middle track and restored all three tracks after one Undo. A matched custom kit also passed both ways for complete bars and a short phrase. Ordinary reverse Paste on a drum staff now uses a marked scratch that carries the destination kit. A selected MIDI 82 eighth and written eighth rest survived, and an export after Undo matched the original bar. A short piano phrase also passed both ways with all eight chord pitches, an offbeat quarter and a written rest. The native piano scratch avoided the duplicate string assignments Guitar Pro generated in the guitar control. The checked clipboard passage kept a remapped drum output of MIDI 82. Guitar Pro used MIDI 46 with a standard-kit destination. In a two-track fretted paste with matching staff counts, TabPlayer now uses the GPIF MIDI notes to preserve pitch across different tunings. A live guitar-and-bass clipboard pasted into two standard guitars kept all eight quarter notes, both destination tunings and both original bars. With a saved .gp source score, Edit → Paste with Guitar Pro Source Layout added a four-string electric bass to a one-track score in the Windows preview, using only the copied bar. One Undo restored the original track and bar. In the Windows preview, Paste with Guitar Pro Source Layout also preserved custom MIDI 82 in a standard-kit score. The original MIDI 46, full kit table and both original bars survived, and one Undo restored the score. Ordinary Paste used the destination kit. Automatic layout discovery from the clipboard and other GP8 builds remain open. The private clipboard marker and temporary MIDI alone cannot distinguish same-bar selections. Guitar Pro's MIDI file paste splits a tested off-beat quarter into two untied eighths and ignores a selected trailing quarter rest when pasting over existing music. Edit → Copy to Guitar Pro preserved both through ordinary GP8 Paste in the local desktop build. A single beat, whole bar and two-track bar also passed. The Windows release preview and GP8 build 18 also transferred a two-voice partial bar in both directions. The two upper quarters and simultaneous lower half retained their onsets and written lengths. A second export after one Undo matched the original destination notes and timing. A fresh one-voice score now adds the missing staff voice in the same paste edit. A live export verified both voices and a second export after Undo contained no notes. Ordinary Windows Paste accepts a single-part MIDI file from the file clipboard. The Windows preview reproduced the tested eighth, offbeat quarter and trailing eighth rest, kept both later destination notes and restored the original bar after one Undo. Copying in TabPlayer still pastes the complete internal clip. The Windows preview also copied a fretted selection as Unicode ASCII tab and accepted an independently copied text tab at the score cursor. Internal Paste kept the original rhythmic value, outside tab followed the importer spacing, and one Undo restored the score. Windows Copy now publishes identical Standard MIDI File bytes and a file drop. Direct Paste of four registered MIDI formats and RIFF MIDI kept the tested eighth, quarter and trailing rest with one Undo. The file route still pasted a quarter in GP8 build 18 while both formats were present. Non-Windows system clipboard transfer remains open.",
       "current_evidence": [
         "clipboard",
         "clipboard_validation",
@@ -9485,10 +9492,11 @@
       "acceptance_required": "Open/export/reopen all authored feature fixtures in supplied target without data loss.",
       "runtime_rechecked": false,
       "historical_status": "unverified",
-      "current_status": "unverified",
-      "current_behavior": "Authored native fixtures, independent SMF decoding, source/archive hashes, rendered PDFs and a static supplied-reader inspection provide stronger bounded evidence.",
-      "remaining_gap": "No executed original-GP8 feature matrix and no field-level acceptance for every target notation/audio/layout field. Known importer/exporter losses remain; same-library reimport cannot prove target fidelity.",
+      "current_status": "partial",
+      "current_behavior": "All 22 fixtures opened, saved, exported MIDI and reopened on the approved Windows baseline, portable Guitar Pro 8.0.0 build 18. TabPlayer's GP re-exports matched all 475 written notes and the compared fields from the native saves.",
+      "remaining_gap": "The full round trip still loses data, including partial capo placement, the held release bend midpoint, private curve fields and shared layout. Native MIDI has separate timing and automation differences. See the acceptance review for the observed limits.",
       "current_evidence": [
+        "native_gp8_acceptance_review",
         "entry_limits",
         "notation_provenance",
         "notation_limits",
@@ -9497,7 +9505,7 @@
         "harmony_limits"
       ],
       "assessment": "evidence_reviewed",
-      "current_proven_status": "unverified",
+      "current_proven_status": "partial",
       "runtime_rechecked_by_this_audit": false
     },
     {
@@ -9523,9 +9531,10 @@
       "runtime_rechecked": false,
       "historical_status": "unverified",
       "current_status": "partial",
-      "current_behavior": "A table-driven test covers score model fields through the format writers and marks each preserved, knowingly dropped or failing. The five fields it first held as expected failures are now kept: bend style and whammy style by the GP curves work, and tremolo picking style, note duration percent and note visibility in TabPlayer's TabPlayerCurves property (hostile and stale entries are rejected, and scores without them write the same bytes as before). The test file no longer has an expected failure.",
-      "remaining_gap": "Synthetic scores only, so it does not prove interoperability with original Guitar Pro 8. Guitar Pro 8 does not read TabPlayerCurves, so it opens those fields at their defaults. Fields the matrix lists as knowingly dropped stay dropped (custom bar widths and bar line styles, sounding transposition, track line breaks, and backing audio in GP5). The desktop drivers were not run for this work.",
+      "current_behavior": "The 22 native saves and focused build 18 controls cover standard, tab and slash staff flags, track line breaks, part and shared bar widths, native barline styles, selected transposing instruments and the GP5 backing-audio exclusion. GP export also maps a shared MusicXML double barline to the native flag.",
+      "remaining_gap": "Build 18 discarded numbered staff notation and private TabPlayerCurves fields on save. GP export reports staff-specific barline styles it omits. Independent coverage is still partial for the remaining notation, audio, layout, source and ignored fields.",
       "current_evidence": [
+        "native_gp8_acceptance_review",
         "field_matrix_behavior",
         "field_matrix_evidence",
         "field_matrix_limits",

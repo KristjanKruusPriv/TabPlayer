@@ -156,9 +156,11 @@ async function retry() {
   await listen<RecoveryStatus>('recovery-status',event=>{statusSequence++;status=event.payload;publishStatus();if(!workspaceShown)renderWorkspace();});
   try {
     retainLibraryListener(await listen<FileLibraryChangedEvent>('file-library-changed',event=>{if(!destroyed&&library){if(event.payload.warning)library.reportError(event.payload.warning);void library.refresh();}}));
+    const blockedDropError='Dropped scores were not opened. Finish startup or the current workspace operation, then drop them again.';
     retainLibraryListener(await listen<ScoreFilesDroppedEvent>('score-files-dropped',event=>{
       if(destroyed)return;
-      if(!workspace||!library||pending||closing||resumeFailure!==null){sessionError='Dropped scores were not opened. Finish startup or the current workspace operation, then drop them again.';if(workspace)renderWorkspace();else renderPreview();return;}
+      if(!workspace||!library||pending||closing||resumeFailure!==null){sessionError=blockedDropError;if(workspace)renderWorkspace();else renderPreview();return;}
+      if(sessionError===blockedDropError){sessionError=null;renderWorkspace();}
       void library.drop(event.payload);
     }));
     retainLibraryListener(await listen('launch-files',()=>{void openLaunchFiles();}));

@@ -2,17 +2,20 @@ import { model,Settings } from '@coderline/alphatab';
 import { scoreFromJson } from '../model-clone';
 import { validateMusicClipEnvelope } from '../parity-commands';
 import { isGpMixAutomation,trackMixAutomations } from '../interchange/automation';
+import { captureGpClipboardSounds,installGpClipboardSounds,placeGpClipboardSounds } from '../interchange/gp';
+import { isGpClipboardTheory } from '../interchange/harmony';
 import { durationValues,enumValue,integer,restBeats,rhythmTicks,validateCapacity } from './common';
 import { allNotes,captureNoteLinks,restoreNoteLinks } from './links';
-import { resolveSelectionBeats,resolveSelectionNotes,validateMusicSelection } from './range-selection';
+import { resolveSelectionBeats,resolveSelectionNotes,selectionMeasureTicks,validateMusicSelection } from './range-selection';
 import { resolvePercussionArticulation } from './percussion-catalog';
 import { nextLinkedNote,validateCurve } from './techniques';
-import { getHarmonyChord,setHarmonyChordSource,validateHarmonyChord } from '../harmony/chord-source';
+import { getGpChordTheory,getHarmonyChord,setHarmonyChordSource,validateHarmonyChord } from '../harmony/chord-source';
+import { applyScaleDiagramEdit,copyTrackScaleDiagrams,listScaleDiagrams } from '../harmony/scale-diagram';
 import type { MusicSelection } from './range-types';
 import { setNoteAudio } from './note-audio';
 import { directionProblem } from './clipboard-structure';
 import { subdivideRange } from './clipboard-subdivide';
-import type { ClipboardHarmony,ClipboardHeld,ClipboardLink,ClipboardMode,MusicClip } from './clipboard-types';
+import type { ClipboardExit,ClipboardHarmony,ClipboardHeld,ClipboardLink,ClipboardMode,MusicClip } from './clipboard-types';
 
 type RecordValue=Record<string,unknown>;
 const object=(value:unknown):RecordValue=>{if(!value||typeof value!=='object'||Array.isArray(value))throw new Error('Invalid clipboard model object.');return value as RecordValue;};
@@ -128,6 +131,9 @@ function knownFields(raw:unknown,normalized:unknown,path='score') {
     if(!(key in result))throw new Error(`Unsupported clipboard model field: ${key}.`);knownFields(value,result[key],`${path}.${key}`);
   }
 }
+// Native GPIF can duplicate the turning point without a jump in pitch.
+const distinctCurvePoints=(points:model.BendPoint[])=>points.filter((point,index)=>
+  index===0||point.offset!==points[index-1].offset||point.value!==points[index-1].value);
 function context(score:model.Score,mode:ClipboardMode) {
   for(const track of score.tracks)for(const staff of track.staves)for(const bar of staff.bars){
     if(bar.simileMark===model.SimileMark.Simple&&bar.index===0)throw new Error('Clipboard simile needs its sounding predecessor.');
@@ -154,7 +160,7 @@ function validateModel(score:model.Score,clip:MusicClip) {
         if(!durationValues.includes(beat.duration as never)||!integer(beat.dots,0,3)||!((beat.tupletNumerator===-1&&beat.tupletDenominator===-1)||(integer(beat.tupletNumerator,1,0xffffffff)&&integer(beat.tupletDenominator,1,0xffffffff)))||(!beat.isEmpty&&beat.graceType===model.GraceType.None&&rhythmTicks(beat)<=0))throw new Error('Invalid clipboard beat rhythm.');
         enumValue(beat.graceType,model.GraceType,'clipboard grace rhythm');if(beat.isEmpty&&beat.notes.length)throw new Error('Empty clipboard beats cannot contain notes.');
         enumValue(beat.fade,model.FadeType,'clipboard fade');enumValue(beat.vibrato,model.VibratoType,'clipboard vibrato');enumValue(beat.ottava,model.Ottavia,'clipboard ottava');enumValue(beat.rasgueado,model.Rasgueado,'clipboard rasgueado');enumValue(beat.wahPedal,model.WahPedal,'clipboard wah pedal');enumValue(beat.pickStroke,model.PickStroke,'clipboard pick stroke');enumValue(beat.brushType,model.BrushType,'clipboard brush');enumValue(beat.whammyBarType,model.WhammyType,'clipboard whammy');
-        if(beat.whammyBarPoints)validateCurve({type:beat.whammyBarType,style:beat.whammyStyle,points:beat.whammyBarPoints.map(point=>({offset:point.offset,value:point.value}))},true);
+        if(beat.whammyBarPoints)validateCurve({type:beat.whammyBarType,style:beat.whammyStyle,points:distinctCurvePoints(beat.whammyBarPoints)},true);
         if(beat.chordId&&!staff.hasChord(beat.chordId))throw new Error('Clipboard chord is missing.');
         for(const automation of beat.automations){const validValue=automation.type===model.AutomationType.Instrument?integer(automation.value,0,127):automation.type===model.AutomationType.Bank?integer(automation.value,0,16383):isGpMixAutomation(automation)&&Number.isFinite(automation.value)&&automation.value>=0&&automation.value<=16;
           if(!validValue||!Number.isFinite(automation.ratioPosition)||automation.ratioPosition<0||automation.ratioPosition>1)throw new Error('Invalid or unsupported clipboard track automation.');
@@ -163,7 +169,7 @@ function validateModel(score:model.Score,clip:MusicClip) {
           enumValue(note.dynamics,model.DynamicValue,'clipboard dynamics');enumValue(note.harmonicType,model.HarmonicType,'clipboard harmonic');enumValue(note.bendType,model.BendType,'clipboard bend');enumValue(note.slideOutType,model.SlideOutType,'clipboard slide');
           enumValue(note.accentuated,model.AccentuationType,'clipboard accent');enumValue(note.bendStyle,model.BendStyle,'clipboard bend style');enumValue(note.slideInType,model.SlideInType,'clipboard slide in');enumValue(note.vibrato,model.VibratoType,'clipboard note vibrato');enumValue(note.ornament,model.NoteOrnament,'clipboard ornament');enumValue(note.accidentalMode,model.NoteAccidentalMode,'clipboard accidental');
           if(!Number.isFinite(note.durationPercent)||note.durationPercent<=0)throw new Error('Invalid clipboard note duration.');
-          if(!Number.isFinite(note.harmonicValue)||note.harmonicValue<0)throw new Error('Invalid clipboard harmonic value.');if(note.bendPoints)validateCurve({type:note.bendType,style:note.bendStyle,points:note.bendPoints.map(point=>({offset:point.offset,value:point.value}))});
+          if(!Number.isFinite(note.harmonicValue)||note.harmonicValue<0)throw new Error('Invalid clipboard harmonic value.');if(note.bendPoints)validateCurve({type:note.bendType,style:note.bendStyle,points:distinctCurvePoints(note.bendPoints)});
           if(staff.isPercussion){if(!note.isPercussion||note.isStringed||!resolvePercussionArticulation(track,note.percussionArticulation))throw new Error('Invalid clipboard percussion articulation.');}
           else if(staff.tuning.length){if(!note.isStringed||note.isPercussion||!integer(note.string,1,staff.tuning.length)||!integer(note.fret,0,127)||strings.has(note.string))throw new Error('Invalid clipboard string or fret.');strings.add(note.string);}
           else if(!note.isPiano||note.isPercussion||note.isStringed||!integer(note.tone,0,11)||!integer(note.octave,0,10))throw new Error('Invalid clipboard pitched note.');
@@ -191,27 +197,42 @@ function validateModel(score:model.Score,clip:MusicClip) {
       if(held.isPercussion||clip.links.some(link=>link.kind==='tie'&&link[side]===id))throw new Error('Clipboard held-note marker contradicts the clip links.');
     }
   }
+  if(clip.exits){
+    const ends=new Set(phraseExitNotes(score));
+    for(const exit of clip.exits){
+      const note=lookup.get(exit.from);
+      if(!note?.isStringed||note.isDead||!ends.has(note))throw new Error('Clipboard exit must begin on a stringed note at the phrase end.');
+      if(clip.links.some(link=>link.from===exit.from&&link.kind===exit.kind))throw new Error('Clipboard exit contradicts an internal link.');
+    }
+  }
 }
 /** A validated, detached app snapshot; it contains no source document provenance. */
 export function readMusicClip(value:unknown):MusicClip {
   validateMusicClipEnvelope(value);const clip=value as MusicClip,raw=object(JSON.parse(clip.scoreJson));validateStructure(raw,clip);
   const score=scoreFromMusicClip(clip);knownFields(raw,JSON.parse(json(score)));validateModel(score,clip);
   const held=clip.held?{held:{continues:[...clip.held.continues],continued:[...clip.held.continued]}}:{};
-  return clip.version===2?{...clip,links:clip.links.map(link=>({...link})),harmony:structuredClone(clip.harmony),...held}:{...clip,links:clip.links.map(link=>({...link})),...held};
+  const exits=clip.exits?{exits:clip.exits.map(exit=>({...exit}))}:{};
+  const gpSounds=clip.gpSounds?{gpSounds:clip.gpSounds.map(record=>({...record}))}:{};
+  const scaleDiagrams=clip.scaleDiagrams?{scaleDiagrams:structuredClone(clip.scaleDiagrams)}:{};
+  const base={...clip,links:clip.links.map(link=>({...link})),...held,...exits,...gpSounds,...scaleDiagrams};
+  return clip.version===2?{...base,version:2,harmony:structuredClone(clip.harmony)}:{...base,version:1};
 }
 
 function installClipHarmony(score:model.Score,clip:MusicClip) {
   if(clip.version!==2)return;const records=array(clip.harmony),seen=new Set<string>();
   for(let index=0;index<records.length;index++){
     if(!Object.hasOwn(records,index))throw new Error('Clipboard harmony records must be dense.');const record=object(records[index]);
-    if(Object.keys(record).length!==4||!['track','staff','chordId','chord'].every(key=>Object.hasOwn(record,key))||!integer(record.track as number,0,0xffffffff)||!integer(record.staff as number,0,0xffffffff)||typeof record.chordId!=='string')throw new Error('Invalid clipboard harmony reference.');
+    const hasGpTheory=Object.hasOwn(record,'gpTheory');
+    if(Object.keys(record).length!==(hasGpTheory?5:4)||!['track','staff','chordId','chord'].every(key=>Object.hasOwn(record,key))||!integer(record.track as number,0,0xffffffff)||!integer(record.staff as number,0,0xffffffff)||typeof record.chordId!=='string')throw new Error('Invalid clipboard harmony reference.');
     const key=JSON.stringify([record.track,record.staff,record.chordId]);if(seen.has(key))throw new Error('Duplicate clipboard harmony reference.');seen.add(key);
     const staff=score.tracks[record.track as number]?.staves[record.staff as number],chord=staff?.getChord(record.chordId);
     if(!staff||!chord||!staff.bars.some(bar=>bar.voices.some(voice=>voice.beats.some(beat=>beat.chordId===record.chordId))))throw new Error('Clipboard harmony must reference selected music and an existing chord.');
     validateHarmonyChord(record.chord);const value=record.chord;
     if(value.name!==chord.name||value.firstFret!==chord.firstFret||JSON.stringify(value.frets)!==JSON.stringify(chord.strings)||JSON.stringify(value.barreFrets)!==JSON.stringify(chord.barreFrets)||value.showName!==chord.showName||value.showDiagram!==chord.showDiagram||value.showFingering!==chord.showFingering)throw new Error('Clipboard harmony does not match its public chord definition.');
     if(value.frets.length!==staff.tuning.length||value.frets.some(fret=>fret>=0)&&(staff.isPercussion||!staff.tuning.length))throw new Error('Clipboard harmony shape does not match its source staff context.');
-    setHarmonyChordSource(chord,value);
+    const gpTheory=isGpClipboardTheory(record.gpTheory)?record.gpTheory:undefined;
+    if(hasGpTheory&&(value.nameMode!=='manual'||!gpTheory))throw new Error('Invalid Guitar Pro clipboard chord theory.');
+    setHarmonyChordSource(chord,value,gpTheory);
     if(value.nameMode==='theory'&&getHarmonyChord(chord).nameMode!=='theory')throw new Error('Clipboard theory chord does not match its source tuning, capo and sounding transposition.');
   }
 }
@@ -223,15 +244,29 @@ export function scoreFromMusicClip(clip:MusicClip):model.Score {
     const beat=object(b);events.set(beat.id as number,(beat.automations===undefined?[]:array(beat.automations)).map(value=>{const automation=object(value);return Object.assign(new model.Automation(),{isLinear:automation.islinear??false,type:automation.type,value:automation.value,ratioPosition:automation.ratioposition??0,text:automation.text??'',isVisible:automation.isvisible??true});}));
   }
   for(const track of score.tracks)for(const staff of track.staves)for(const bar of staff.bars)for(const voice of bar.voices)for(const beat of voice.beats)beat.automations=events.get(beat.id)??[];
-  restoreNoteLinks(score,clip.links.map(link=>({...link,slideOutType:link.slideOutType??undefined})));installClipHarmony(score,clip);return score;
+  restoreNoteLinks(score,clip.links.map(link=>({...link,slideOutType:link.slideOutType??undefined})));installClipHarmony(score,clip);
+  if(clip.gpSounds)installGpClipboardSounds(score,clip.gpSounds);
+  for(const placement of clip.scaleDiagrams??[])applyScaleDiagramEdit(score,{type:'setScaleDiagram',...placement});
+  return score;
+}
+
+/** Staff selections include unused GP voice slots. Keep written rests, but omit empty lanes. */
+export function clipboardWrittenVoices(score:model.Score,selection:MusicSelection):MusicSelection {
+  if(selection.kind!=='range'||selection.range.lanes.length<2)return selection;
+  const {start,end,lanes}=selection.range;
+  const [first]=lanes;
+  if(lanes.some(lane=>lane.track!==first.track||lane.staff!==first.staff))return selection;
+  const bars=score.tracks[first.track].staves[first.staff].bars.slice(start.bar,end.bar+(end.tick>0?1:0));
+  const written=lanes.filter(lane=>bars.some(bar=>bar.voices[lane.voice]?.beats.some(beat=>!beat.isEmpty)));
+  return written.length?{kind:'range',range:{...selection.range,lanes:written}}:selection;
 }
 
 /** Copy and Cut resolve exactly the same finite scope against committed music. */
 export function musicClipSelection(score:model.Score,selection:MusicSelection,mode:ClipboardMode):MusicSelection {
   if(mode!=='singleTrack'&&mode!=='multiTrack')throw new Error('Invalid clipboard mode.');validateMusicSelection(score,selection);
   const normalized=structuredClone(selection);
-  if(normalized.kind==='range')for(const key of ['start','end'] as const){const point=normalized.range[key],master=score.masterBars[point.bar];
-    const duration=master.isFreeTime?Math.max(0,...normalized.range.lanes.map(lane=>score.tracks[lane.track].staves[lane.staff].bars[point.bar].voices[lane.voice].beats.reduce((sum,beat)=>sum+rhythmTicks(beat,master.calculateDuration(false)),0))):master.calculateDuration(false);
+  if(normalized.kind==='range')for(const key of ['start','end'] as const){const point=normalized.range[key];
+    const duration=selectionMeasureTicks(score,point.bar,normalized.range.lanes);
     if(point.tick===duration&&score.masterBars[point.bar+1])normalized.range[key]={bar:point.bar+1,tick:0};
   }
   const addresses=normalized.kind==='range'?normalized.range.lanes:normalized.kind==='notes'?normalized.notes.map(note=>note.target):normalized.tracks.map(track=>({track,staff:0,voice:0}));
@@ -251,24 +286,29 @@ export function musicClipSelection(score:model.Score,selection:MusicSelection,mo
  * score the clip was cut from; only the first and last sounding beat of each voice of the first and last bar count, and only a tie that is
  * not inside the clip. Null when there is none.
  */
-function heldNotes(source:model.Score,snapshot:model.Score,kept:Set<number>):ClipboardHeld|null {
+function heldNotes(source:model.Score,snapshot:model.Score,kept:Set<number>,pieces:Set<number>):ClipboardHeld|null {
   const inSource=new Map(allNotes(source).map(note=>[note.id,note])),continues:number[]=[],continued:number[]=[];
   const staff=snapshot.tracks[0].staves[0],plain=(voice:model.Voice)=>voice.beats.filter(beat=>beat.graceType===model.GraceType.None&&!beat.isEmpty);
   const first=staff.bars[0],last=staff.bars[staff.bars.length-1];
-  for(const voice of first.voices){const beat=plain(voice)[0];if(!beat)continue;for(const note of beat.notes){const origin=inSource.get(note.id)?.tieOrigin;if(!note.isPercussion&&origin&&!kept.has(origin.id)&&!continues.includes(note.id))continues.push(note.id);}}
-  for(const voice of last.voices){const beat=plain(voice).at(-1);if(!beat)continue;for(const note of beat.notes){const next=inSource.get(note.id)?.tieDestination;if(!note.isPercussion&&next&&!kept.has(next.id)&&!continued.includes(note.id))continued.push(note.id);}}
+  for(const voice of first.voices){const beat=plain(voice)[0];if(!beat)continue;for(const note of beat.notes){const origin=inSource.get(note.id)?.tieOrigin;if(!note.isPercussion&&!note.hasBend&&!(beat.hasWhammyBar&&pieces.has(note.id))&&origin&&!kept.has(origin.id)&&!continues.includes(note.id))continues.push(note.id);}}
+  for(const voice of last.voices){const beat=plain(voice).at(-1);if(!beat)continue;for(const note of beat.notes){const next=inSource.get(note.id)?.tieDestination;if(!note.isPercussion&&!note.hasBend&&next&&!(beat.hasWhammyBar&&pieces.has(next.id))&&!kept.has(next.id)&&!continued.includes(note.id))continued.push(note.id);}}
   return continues.length||continued.length?{continues,continued}:null;
 }
 
+function phraseExitNotes(score:model.Score):model.Note[]{
+  return score.tracks[0].staves[0].bars.at(-1)!.voices.flatMap(voice=>
+    voice.beats.filter(beat=>!beat.isEmpty&&beat.notes.length&&beat.graceType===model.GraceType.None).at(-1)?.notes??[]);
+}
+
 /** Build a new selected-music score, never a document plus a selection mask. */
-export function makeMusicClip(source:model.Score,selection:MusicSelection,mode:ClipboardMode,/** `options.cut` is accepted for callers' sake: Cut and Copy of one range make the same clip. */ _options:{cut?:boolean}={}):MusicClip {
+export function makeMusicClip(source:model.Score,selection:MusicSelection,mode:ClipboardMode,/** `options.cut` is accepted for callers' sake: Cut and Copy of one range make the same clip. */ options:{cut?:boolean;preserveGpSounds?:boolean;preserveVoiceGaps?:boolean}={}):MusicClip {
   selection=musicClipSelection(source,selection,mode);
   // A range edge inside a sustained beat copies exactly the selected time from a detached, subdivided copy; the source is never touched.
   let score=source,pieces=new Set<number>();
   if(selection.kind==='range'&&mode==='singleTrack'){
     ({score,pieces}=subdivideRange(source,selection.range));
   }
-  const selectedBeats=resolveSelectionBeats(score,selection),selectedNotes=new Set(resolveSelectionNotes(score,selection));
+  const selectedBeats=resolveSelectionBeats(score,selection),selectedBeatSet=new Set(selectedBeats),selectedNotes=new Set(resolveSelectionNotes(score,selection));
   const tracks=selection.kind==='bars'?selection.tracks:selection.kind==='range'?selection.range.lanes.map(lane=>lane.track):selection.notes.map(note=>note.target.track);
   const indices=[...new Set(tracks)].sort((a,b)=>a-b),kind=mode==='multiTrack'||selection.kind==='bars'?'bars':'phrase';
   const staves=new Set(selectedBeats.map(beat=>`${beat.voice.bar.staff.track.index}/${beat.voice.bar.staff.index}`));
@@ -285,6 +325,8 @@ export function makeMusicClip(source:model.Score,selection:MusicSelection,mode:C
     for(const group of new Set(projection.masterBars.map(master=>master.repeatGroup))){if(!group.isOpened&&!group.closings.length&&!group.masterBars.some(master=>master.alternateEndings))continue;const start=group.opening!.index;let end=group.closings.at(-1)?.index??group.masterBars.at(-1)!.index;while(end+1<projection.masterBars.length&&projection.masterBars[end+1].alternateEndings)end++;if(first<=end&&last>=start&&(first>start||last<end))throw new Error('Copy the complete repeat group and endings.');}
   }
   const clone=scoreFromJson(json(score),settings()),snapshot=new model.Score(),keptIds=new Set<number>(),spans=new Map<number,{start:number;end:number}>(),harmony:ClipboardHarmony[]=[];
+  const gpSounds=options.preserveGpSounds?captureGpClipboardSounds(score,clone,indices,first,last):[];
+  placeGpClipboardSounds(source,clone);
   // Padding rests need beat IDs no copied beat uses; every ID is renumbered on paste.
   let lastPadId=0;for(const track of clone.tracks)for(const staff of track.staves)for(const bar of staff.bars)for(const voice of bar.voices)for(const beat of voice.beats)lastPadId=Math.max(lastPadId,beat.id);const padId=()=>++lastPadId;
   for(let index=first;index<=last;index++){const master=clone.masterBars[index];master.syncPoints=undefined;master.nextMasterBar=null;master.previousMasterBar=null;
@@ -292,8 +334,11 @@ export function makeMusicClip(source:model.Score,selection:MusicSelection,mode:C
     snapshot.addMasterBar(master);
   }
   for(const index of indices){const source=score.tracks[index],copy=clone.tracks[index],track=new model.Track();track.name=copy.name;track.shortName=copy.shortName;track.color=copy.color;track.playbackInfo=copy.playbackInfo;track.percussionArticulations=copy.percussionArticulations;snapshot.addTrack(track);
+    copyTrackScaleDiagrams(source,copy);
     const staffIndices=kind==='phrase'?[selectedBeats[0].voice.bar.staff.index]:copy.staves.map((_,staff)=>staff);
-    const selectedVoiceIndices=[...new Set(selectedBeats.map(b=>b.voice.index))].sort((a,b)=>a-b);
+    const phraseVoices=options.preserveVoiceGaps&&kind==='phrase'
+      ?Array.from({length:selectedVoiceIndices.at(-1)!-selectedVoiceIndices[0]+1},(_,offset)=>selectedVoiceIndices[0]+offset)
+      :selectedVoiceIndices;
     for(const staffIndex of staffIndices){const staff=copy.staves[staffIndex],original=source.staves[staffIndex],oldBars=staff.bars;staff.bars=[];track.addStaff(staff);
       for(let barIndex=first;barIndex<=last;barIndex++){const bar=oldBars[barIndex],originalBar=original.bars[barIndex];if(kind==='phrase'){
           let barStartTick=Infinity,barEndTick=-Infinity;
@@ -302,27 +347,45 @@ export function makeMusicClip(source:model.Score,selection:MusicSelection,mode:C
           for(const v of selectedVoiceIndices){
             const originalVoice=originalBar.voices[v],oldVoice=bar.voices[v];
             if(!originalVoice||!oldVoice)throw new Error('Mixed empty or partial voice lanes require complete-bar copying.');
-            const selected=originalVoice.beats.map((beat,index)=>selectedBeats.includes(beat)?index:-1).filter(index=>index>=0);
-            if(!selected.length)throw new Error('Mixed empty or partial voice lanes require complete-bar copying.');
-            const start=Math.min(...selected),end=Math.max(...selected);let tick=0;
+            const selected=originalVoice.beats.map((beat,index)=>selectedBeatSet.has(beat)?index:-1).filter(index=>index>=0);
+            if(!selected.length&&selection.kind!=='range')throw new Error('Mixed empty or partial voice lanes require complete-bar copying.');
+            const start=selected[0]??0,end=selected.at(-1)??-1;let tick=0;
             const positions=originalVoice.beats.map(beat=>{const current=tick;tick+=rhythmTicks(beat,duration);return current;});
-            const vStart=positions[start],vEnd=positions[end]+rhythmTicks(originalVoice.beats[end],duration);
-            if(vStart<barStartTick)barStartTick=vStart;
-            if(vEnd>barEndTick)barEndTick=vEnd;
+            if(end>=0){
+              const vStart=positions[start],vEnd=positions[end]+rhythmTicks(originalVoice.beats[end],duration);
+              if(vStart<barStartTick)barStartTick=vStart;
+              if(vEnd>barEndTick)barEndTick=vEnd;
+            }
             voiceData.push({voice:oldVoice,oldBeats:oldVoice.beats,originalVoice,selected,positions,start,end});
           }
+          if(selection.kind==='range'&&voiceData.some(({end})=>end<0)){
+            const {start,end,lanes}=selection.range;
+            barStartTick=barIndex===start.bar?start.tick:0;
+            barEndTick=barIndex===end.bar?end.tick:selectionMeasureTicks(score,barIndex,lanes);
+          }
           spans.set(barIndex,{start:barStartTick,end:barEndTick});
+          const originalVoices=bar.voices;
           bar.voices=[];
-          for(let vi=0;vi<selectedVoiceIndices.length;vi++){
-            const {voice,oldBeats,originalVoice,positions,start,end}=voiceData[vi];
+          for(const index of phraseVoices){
+            const selectedIndex=selectedVoiceIndices.indexOf(index);
+            if(selectedIndex<0){
+              const voice=originalVoices[index];
+              voice.beats=[];
+              bar.addVoice(voice);
+              continue;
+            }
+            const {voice,oldBeats,originalVoice,positions,start,end}=voiceData[selectedIndex];
             voice.beats=[];
-            // A voice whose first selected beat comes later keeps that offset as leading rests, so paste lines the voices up.
-            for(const rest of restBeats(positions[start]-barStartTick)){rest.id=padId();voice.addBeat(rest);}
+            // Keep the selected time even when this voice has no written beats in the measure.
+            const leadingSilence=(end<0?barEndTick:positions[start])-barStartTick;
+            for(const rest of restBeats(leadingSilence)){rest.id=padId();voice.addBeat(rest);}
             for(let beatIndex=start;beatIndex<=end;beatIndex++){
               const beat=oldBeats[beatIndex],originalBeat=originalVoice.beats[beatIndex];
-              if(selection.kind==='notes'&&!selectedBeats.includes(originalBeat)){
+              if(selection.kind==='notes'&&!selectedBeatSet.has(originalBeat)){
                 const gap=new model.Beat();gap.id=beat.id;gap.duration=beat.duration;gap.dots=beat.dots;gap.tupletNumerator=beat.tupletNumerator;gap.tupletDenominator=beat.tupletDenominator;gap.graceType=beat.graceType;gap.isEmpty=beat.isEmpty;gap.overrideDisplayDuration=beat.overrideDisplayDuration;voice.addBeat(gap);
               }else{
+                // A notation slur needs the next beat inside the phrase.
+                beat.isLegatoOrigin=beat.isLegatoOrigin&&!!originalBeat.nextBeat&&selectedBeatSet.has(originalBeat.nextBeat);
                 beat.notes=beat.notes.filter((_,noteIndex)=>selectedNotes.has(originalBeat.notes[noteIndex]));voice.addBeat(beat);
               }
             }
@@ -338,20 +401,33 @@ export function makeMusicClip(source:model.Score,selection:MusicSelection,mode:C
         staff.addBar(bar);
       }
       const referenced=new Set(staff.bars.flatMap(bar=>bar.voices.flatMap(voice=>voice.beats.map(beat=>beat.chordId))));staff.chords=staff.chords?new Map([...staff.chords].filter(([id])=>referenced.has(id))):null;
-      for(const [id]of staff.chords??[]){const originalChord=original.getChord(id);if(!originalChord)continue;const chord=getHarmonyChord(originalChord);if(chord.nameMode==='theory'||chord.fingers.some(finger=>finger!==-2))harmony.push({track:track.index,staff:staff.index,chordId:id,chord});}
+      for(const [id]of staff.chords??[]){
+        const originalChord=original.getChord(id);if(!originalChord)continue;
+        const chord=getHarmonyChord(originalChord),native=getGpChordTheory(originalChord);
+        const gpTheory=chord.nameMode==='manual'&&isGpClipboardTheory(native)?native:undefined;
+        if(gpTheory||chord.nameMode==='theory'||chord.fingers.some(finger=>finger!==-2))harmony.push({track:track.index,staff:staff.index,chordId:id,chord,...gpTheory?{gpTheory}:{}});
+      }
     }
     for(const point of trackMixAutomations(source)){if(point.bar<first||point.bar>last)continue;const duration=score.masterBars[point.bar].calculateDuration(false),span=spans.get(point.bar)??{start:0,end:duration},tick=point.automation.ratioPosition*duration;if(tick<span.start||tick>=span.end)continue;
       const carrier=track.staves.flatMap(staff=>staff.bars[point.bar-first].voices.flatMap(voice=>voice.beats))[0];if(!carrier)throw new Error('Copied controller event requires an existing beat carrier.');
       carrier.automations.push(Object.assign(new model.Automation(),point.automation,{ratioPosition:(tick-span.start)/duration}));
     }
   }
-  const links:ClipboardLink[]=captureNoteLinks(score).filter(link=>keptIds.has(link.from)&&keptIds.has(link.to)).map(link=>({...link,slideOutType:link.slideOutType??null}));
+  const sourceLinks=captureNoteLinks(score);
+  const links:ClipboardLink[]=sourceLinks.filter(link=>keptIds.has(link.from)&&keptIds.has(link.to)).map(link=>({...link,slideOutType:link.slideOutType??null}));
   for(const note of allNotes(score))if(keptIds.has(note.id)&&note.isContinuedBend&&(!note.bendOrigin||!keptIds.has(note.bendOrigin.id)))throw new Error('Continued bend needs its external origin; copy the full chain.');
-  for(const note of allNotes(snapshot)){note.tieOrigin=null;note.tieDestination=null;note.isTieDestination=false;note.slurOrigin=null;note.slurDestination=null;note.isSlurDestination=false;note.hammerPullOrigin=null;note.hammerPullDestination=null;note.isHammerPullOrigin=false;note.slideOrigin=null;note.slideTarget=null;if(note.slideOutType===model.SlideOutType.Shift||note.slideOutType===model.SlideOutType.Legato)note.slideOutType=model.SlideOutType.None;note.bendOrigin=null;}
+  const internalTies=new Set(links.filter(link=>link.kind==='tie').map(link=>link.to));
+  for(const note of allNotes(snapshot)){note.tieOrigin=null;note.tieDestination=null;note.isTieDestination=false;note.slurOrigin=null;note.slurDestination=null;note.isSlurDestination=false;note.hammerPullOrigin=null;note.hammerPullDestination=null;note.isHammerPullOrigin=false;note.slideOrigin=null;note.slideTarget=null;if(note.slideOutType===model.SlideOutType.Shift||note.slideOutType===model.SlideOutType.Legato)note.slideOutType=model.SlideOutType.None;note.bendOrigin=null;if(!internalTies.has(note.id))note.isContinuedBend=false;}
   restoreNoteLinks(snapshot,links.map(link=>({...link,slideOutType:link.slideOutType??undefined})));
   // A note that continues a tie takes its audio settings from the first note of the tie, so a cut piece still tied on keeps none of its own.
   for(const note of allNotes(snapshot))if(pieces.has(note.id)&&note.isTieDestination)setNoteAudio(note,null);
-  const held=kind==='phrase'?heldNotes(score,snapshot,keptIds):null;
-  const base={format:'TabPlayerClip' as const,engineVersion:'1.8.4' as const,mode,kind:kind as MusicClip['kind'],scoreJson:compactClipScoreJson(json(snapshot)),links,...held?{held}:{}};
+  const held=kind==='phrase'?heldNotes(score,snapshot,keptIds,pieces):null;
+  const exits:ClipboardExit[]=[];
+  if(kind==='phrase'){
+    const ends=new Set(phraseExitNotes(snapshot).filter(note=>note.isStringed&&!note.isDead).map(note=>note.id));
+    for(const {from,to,kind,slideOutType} of sourceLinks)if(ends.has(from)&&!keptIds.has(to)&&(kind==='slide'||kind==='hammerPull'))exits.push({from,kind,slideOutType:slideOutType??null});
+  }
+  const scaleDiagrams=listScaleDiagrams(snapshot);
+  const base={format:'TabPlayerClip' as const,engineVersion:'1.8.4' as const,mode,kind:kind as MusicClip['kind'],scoreJson:compactClipScoreJson(json(snapshot)),links,...held?{held}:{},...exits.length?{exits}:{},...gpSounds.length?{gpSounds}:{},...scaleDiagrams.length?{scaleDiagrams}:{}};
   const clip:MusicClip=harmony.length?{...base,version:2,harmony}:{...base,version:1};return readMusicClip(clip);
 }

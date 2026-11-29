@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { model, rendering, Settings, type PlaybackHighlightChangeEventArgs } from '@coderline/alphatab';
+import { LayoutMode, model, rendering, Settings, type PlaybackHighlightChangeEventArgs } from '@coderline/alphatab';
 import { ScoreView } from './ScoreView';
 import type { MusicSelection } from './editor/range-types';
 import { kitScore } from './engraving/drum-tab-fixtures';
@@ -13,13 +13,14 @@ import type { TrackProfile } from './engraving/types';
  */
 vi.mock('@tauri-apps/api/core',()=>({invoke:vi.fn(()=>{throw new Error('Edit target feedback must not invoke native IPC.');})}));
 const view=vi.hoisted(()=>({options:null as unknown,beat:null as ((beat:model.Beat)=>void)|null,note:null as ((note:model.Note)=>void)|null,destroy:vi.fn(),settings:vi.fn(),api:null as unknown}));
+let renderBounds:rendering.BoundsLookup|null=null;
 vi.mock('@coderline/alphatab',async original=>({...await original<typeof import('@coderline/alphatab')>(),AlphaTabApi:class {
   settings=new Settings();constructor(_container:unknown,options:unknown){view.options=options;view.api=this;}
   beatMouseDown=event<model.Beat>(handler=>{view.beat=handler;});noteMouseDown=event<model.Note>(handler=>{view.note=handler;});
   beatMouseMove=event<model.Beat>();beatMouseUp=event<model.Beat|null>();renderStarted=event<boolean>();postRenderFinished=event<void>();playbackRangeHighlightChanged=event<PlaybackHighlightChangeEventArgs>();
   canvasElement={};uiFacade={getOffset:()=>({x:30,y:40,w:600,h:300}),highlightElements(){},removeHighlights(){}};
   renderer={width:0,partialRenderFinished:event<never>(),partialLayoutFinished:event<never>(),renderResult(_id:string){}};renderScore(){}render(){}
-  boundsLookup={findBeat:beatBounds,findBeats:(beat:model.Beat)=>[beatBounds(beat)],findMasterBarByIndex:(_index:number)=>null as rendering.MasterBarBounds|null,getBeatAtPos:(_x:number,_y:number)=>null as model.Beat|null};
+  boundsLookup=renderBounds??{findBeat:beatBounds,findBeats:(beat:model.Beat)=>[beatBounds(beat)],findMasterBarByIndex:(_index:number)=>null as rendering.MasterBarBounds|null,getBeatAtPos:(_x:number,_y:number)=>null as model.Beat|null};
   highlighted:[model.Beat,model.Beat]|null=null;rangeEndpoints:[model.Beat,model.Beat]|null=null;playbackRange={startTick:1920,endTick:3840};
   highlightPlaybackRange(start:model.Beat,end:model.Beat){this.rangeEndpoints=[start,end];this.highlighted=[start,end];this.playbackRangeHighlightChanged.emit(start===end?{}:{startBeat:start,endBeat:end,startBeatBounds:beatBounds(start),endBeatBounds:beatBounds(end)});}
   clearPlaybackRangeHighlight(){this.highlighted=null;this.playbackRangeHighlightChanged.emit({});}
@@ -37,26 +38,43 @@ function beatBounds(beat:model.Beat){
   for(const [index,note] of beat.notes.entries()){const noteBounds=new rendering.NoteBounds();noteBounds.note=note;noteBounds.noteHeadBounds=new rendering.Bounds(beat.index*50+8,lower+10+index*15,12,9);bounds.addNote(noteBounds);}
   return bounds;
 }
-afterEach(()=>{cleanup();vi.clearAllMocks();});
+afterEach(()=>{cleanup();vi.clearAllMocks();renderBounds=null;});
 
 const error={track:1,staff:0,bar:0,voice:0,beat:0,kind:'incomplete' as const,ticks:960,place:'Drums'};
-function shaded(profile:TrackProfile) {
+function shaded(profile:TrackProfile,layout?:LayoutMode) {
   const {score,ids}=kitScore(),engraving={...defaultEngraving(),profiles:[{trackId:ids[1],profile}]},projection=projectEngraving(score,ids,engraving);
+  if(layout!==undefined){
+    const settings=new Settings();settings.core.engine='svg';settings.core.useWorkers=false;settings.core.enableLazyLoading=false;settings.display.layoutMode=layout;
+    const renderer=new rendering.ScoreRenderer(settings);renderer.width=900;
+    renderer.renderScore(projection.score,[0,1]);renderBounds=renderer.boundsLookup;renderer.destroy();
+  }
   const props={score,track:1,zoom:100,profile:'Default',projection,engraving,visibleTracks:[0,1],playback:null,onSelect:vi.fn(),errors:[error]};
   const result=render(<ScoreView {...props as React.ComponentProps<typeof ScoreView>}/>);
-  return {projection,...result};
+  return {projection,refresh:()=>result.rerender(<ScoreView {...props as React.ComponentProps<typeof ScoreView>} errors={[{...error}]}/>),...result};
 }
 const block=()=>{const element=screen.getByRole('img',{name:/Score error/});return {top:Number(element.style.top.replace('px','')),height:Number(element.style.height.replace('px',''))};};
 
 it('standard + tab: the error is shaded across both staves of the drum pair, before and after the tab staff was clicked',()=>{
-  const {projection}=shaded('standardTab');
+  const {projection,refresh}=shaded('standardTab');
   // The pair is 60 px high each, the tab staff 200 px lower: one block from the top of the first to the bottom of the second.
   expect(block().height).toBe(DROP+60);
   const tab=projection.score.tracks[1].staves[1].bars[0].voices[0].beats[0];
   act(()=>view.beat?.(tab));
+  refresh();
   expect(block().height).toBe(DROP+60);
 });
 it('tab only: the error is shaded over the one staff drawn',()=>{
   shaded('tablature');
   expect(block().height).toBe(60);
+});
+it.each([LayoutMode.Page,LayoutMode.Horizontal])('shades both staves using actual alphaTab bounds in layout %s',layout=>{
+  const {projection,refresh}=shaded('standardTab',layout);
+  const [standard,tab]=projection.score.tracks[1].staves.map(staff=>staff.bars[0].voices[0].beats[0]);
+  const upper=renderBounds!.findBeat(standard)!.barBounds.realBounds,lower=renderBounds!.findBeat(tab)!.barBounds.realBounds;
+  expect(lower.y).toBeGreaterThan(upper.y);
+  const height=lower.y+lower.h-upper.y;
+  expect(block().height).toBeCloseTo(height);
+  act(()=>view.beat?.(tab));
+  refresh();
+  expect(block().height).toBeCloseTo(height);
 });

@@ -318,8 +318,8 @@ it('shows a brushed chord as one onset in the next-notes instrument view', () =>
   const input = (tick: number | null) => ({ active: [], notes: plan.notes, beats: plan.performedBeats ?? [], tick, counting: false, loop: null, range: null, target: { track: 0, staff: 0, bar: 0, voice: 0, beat: 1 } });
   expect(plan.notes.filter(n => n.startTick < 960).map(n => n.startTick).sort()).toEqual([0, 30, 60]);
   // Before the chord, and while its brush is still spreading, the next onset is the second beat, not the rest of the chord.
-  expect(focusNotes('next', input(-1)).map(n => n.source.target.beat)).toEqual([0, 0, 0]);
-  expect(focusNotes('next', input(10)).map(n => n.source.target.beat)).toEqual([1]);
+  expect(focusNotes('next', input(-1)).notes.map(n => n.source.target.beat)).toEqual([0, 0, 0]);
+  expect(focusNotes('next', input(10)).notes.map(n => n.source.target.beat)).toEqual([1]);
 });
 
 it('leaves a written slap and a written pick stroke alone', () => {

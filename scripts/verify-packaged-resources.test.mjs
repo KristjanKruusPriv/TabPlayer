@@ -18,6 +18,10 @@ async function fixture() {
   await writeFile(join(referenceRoot,'manifest.json'),JSON.stringify(manifest));
   await writeFile(join(sourceRoot,'assets/audio/sources.json'),JSON.stringify({schemaVersion:1,sources:[],soundFont:{sha256:hash(sf)}}));
   await cp(referenceRoot,audio,{recursive:true});
+  for(const path of ['LICENSE','THIRD_PARTY_NOTICES.md']) {
+    await writeFile(join(sourceRoot,path),`${path} fixture\n`);
+    await cp(join(sourceRoot,path),join(audio,'..',path));
+  }
   const library=join(packageRoot,'usr/lib/tabplayer/library');
   await cp(new URL('../assets/library/',import.meta.url),join(sourceRoot,'assets/library'),{recursive:true});
   await cp(join(sourceRoot,'assets/library'),library,{recursive:true});
@@ -133,6 +137,15 @@ test('package_missing_or_corrupt_resources_are_rejected_without_network',async()
   await assert.rejects(verifyPackage(other),/hash|license/i);
   const absent=await fixture();await writeFile(join(absent.audio,'manifest.json'),'{}');
   await assert.rejects(verifyPackage(absent),/manifest/i);
+});
+
+test('package_requires_the_application_license_and_exact_third_party_notices',async()=> {
+  const {verifyPackage}=await api();const options=await fixture();
+  await unlink(join(options.audio,'..','LICENSE'));
+  await assert.rejects(verifyPackage(options),/LICENSE/);
+  await cp(join(options.sourceRoot,'LICENSE'),join(options.audio,'..','LICENSE'));
+  await writeFile(join(options.audio,'..','THIRD_PARTY_NOTICES.md'),'wrong notices');
+  await assert.rejects(verifyPackage(options),/hash mismatch: THIRD_PARTY_NOTICES\.md/);
 });
 
 test('package_omissions_private_scores_and_path_escape_are_rejected',async()=> {

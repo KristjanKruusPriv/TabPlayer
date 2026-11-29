@@ -95,6 +95,19 @@ it('applies ordered pick, brush and arpeggio patterns to the selection',()=>{
   expect(commands).toHaveLength(3);expect(screen.getByRole('alert')).toHaveTextContent('Use 1 to 16 steps');
 });
 
+it('applies patterns to written attacks inside a partial range and disables them for a held fragment alone',()=>{
+  const score=music(),commands:RangeCommand[]=[];
+  const partial=(end:number):MusicSelection=>({kind:'range',range:{start:{bar:0,tick:480},end:{bar:0,tick:end},lanes:[{track:0,staff:0,voice:0}]}});
+  const props={score,target,busy:false,onSelection:()=>{},onEdit:(edit:RangeCommand)=>commands.push(edit)};
+  const view=render(<RangePanel {...props} selection={partial(2400)}/>);
+  fireEvent.click(screen.getByRole('button',{name:'Apply stroke pattern'}));
+  expect(commands).toEqual([{type:'setSelectionStrokes',selection:partial(2400),technique:'pick',pattern:['down','up']}]);
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  view.rerender(<RangePanel {...props} selection={partial(720)}/>);
+  expect(refused(screen.getByRole('button',{name:'Apply stroke pattern'}))).toBe(true);
+  expect(refused(screen.getByRole('button',{name:'Clear strokes'}))).toBe(true);
+});
+
 it('ties and unties every selected note across voices as one command',()=>{
   const score=music(),commands:RangeCommand[]=[],bars:MusicSelection={kind:'bars',tracks:[0],firstBar:1,lastBar:1};
   render(<RangePanel score={score} target={target} selection={bars} busy={false} onSelection={()=>{}} onEdit={edit=>{commands.push(edit);if(edit.type==='setSelectionTies'&&edit.tied&&commands.length>1)throw new Error('Each selected note needs an earlier note.');}}/>);

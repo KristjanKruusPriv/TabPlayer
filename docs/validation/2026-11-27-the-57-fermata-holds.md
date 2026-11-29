@@ -45,6 +45,14 @@ Measured on 2026-11-27 against the six GP8 8.0.0 build 18 `.gp`/`.wav` probe pai
 | `fermata-unequal-tempo-control` | `330,750` (`7.500000 s`) | `7.500 s` (`diff = 0 ms`) | Bar 1 `[Half, Half]`, tempo `120 -> 60` BPM at Bar 1 Pos `0.25`, `120` BPM at Bar 2. |
 | `fermata-unequal-tempo-hold` | `529,200` (`12.000000 s`) | `12.000 s` (`diff = 1.8e-12 ms`) | Same tempo change + fermata `0/1` len `1` -> `[3840, 5760)`: `30` BPM on `3840..4800` (`+2.0 s`), `15` BPM on `4800..5760` (`+4.0 s`), beat 2 at `8.000 s` (`8.013 s` WAV onset), bar 2 at `10.000 s` (`10.013 s` WAV onset). |
 
+## Fermata inside a progressive tempo ramp, 28 November 2026
+
+In portable Guitar Pro 8.0.0 build 18, add a Medium fermata with slider value 50 to the third quarter rest of the six-measure tempo ramp click control. The [saved native fixture](../../src/interchange/fixtures/fermata-ramp-native-marked.gp) has length 0.5 at offset `2/1` in the first measure. Its 80-to-160 BPM ramp and later 160-to-80 BPM ramp retain the original tempo marks.
+
+Render the whole score in both apps as 16-bit stereo WAV at 44.1 kHz with the metronome enabled, no count-in, and a zero effect tail in TabPlayer. This is an all-rest score, so each waveform contains only metronome clicks. The unmarked Guitar Pro control has 551,249 frames. The marked Guitar Pro WAV and the TabPlayer desktop WAV each have **579,745 frames**. The first three native clicks stay at the same times when the mark is added. The next click and the rest of the score shift by approximately **646.17 ms**. After aligning the first clicks, the other 23 click attacks differ between the marked renders by at most six frames, about **0.136 ms**.
+
+The regression in [fermata.test.ts](../../src/audio/fermata.test.ts) checks all 24 native click positions and the measured render length. All 145 focused tests and TypeScript passed. The original native WAVs and TabPlayer WAV are in the local `.analysis/gp8-acceptance-20261128-portable18` validation folder.
+
 ## Implementation Summary
 
 ### TypeScript timing, cursor sync, waveform, projection, and UI
@@ -98,3 +106,25 @@ Automated verification run on 2026-11-27:
 
 - **Human listening checks (`THE-207`)**: No human ear listening check of fermata holds, backing-with-fermata transitions, or P08/P12/P20 musical passages was performed; WASAPI loopback in `parity-practice.mjs` also skipped 5 live-output audio checks under silent host output (physical playback/loopback at the owner's machine remains covered via `THE-207`).
 - **Notation styling (`N18`)**: Fermata target engraving styling remains tracked under N18 outside audio/timing parity.
+
+## Desktop practice verification, 28 November 2026
+
+An isolated Windows desktop-test build drove the current Practice, Export and Mixer controls with silent device output. The fixture is a four-measure all-rest guitar score at 120 BPM, with a separate 440 Hz backing file for the mixer check. The driver, native probe and WAVs are stored locally in `.analysis/the-57-practice-check`.
+
+### P08 metronome sound
+
+Beep, Woodblock, Cowbell and Stick were each selected in Practice and acknowledged by the native service. Each 48 kHz stereo WAV contained 480,000 frames, with four count-in clicks followed by sixteen score clicks. Each attack landed within one sample of the 24,000-frame interval. The four sounds had distinct waveforms and distinct peak sample values. Each sound's first count-in downbeat and first score downbeat matched to within two 16-bit PCM steps. The control with both click options off peaked at one PCM step of dither. The selected sounds and count-in settings left the project unchanged.
+
+### P20 backing focus
+
+With the backing imported and playing, Focus 50% lowered its acknowledged gain from 1.0 to 0.5. Reset restored 1.0. The score advanced through all three readings in one native generation with no new preparation or project edit. The desktop peak counter records the maximum since preparation. A separate 48 kHz native callback probe therefore measured each post-ramp PCM segment directly. Its peaks were `0.04419417 → 0.02209709 → 0.04419417` with the transport still advancing.
+
+The 166 focused frontend tests and 40 native practice, tonality and backing-alignment tests passed. These checks cover the exported audio and samples inside the native callback. Physical playback and owner listening remain tracked in THE-207.
+
+## Straight and swung playback with backing, 29 November 2026
+
+Two otherwise identical 4/4 scores at 120 BPM used the same embedded backing WAV, with four short tone pulses spaced a half-second apart. The only score difference was eighth-note triplet feel. Portable Guitar Pro 8.0.0 build 18 and the rebuilt TabPlayer Windows app each exported the four guitar notes to MIDI and rendered a mixed 44.1 kHz stereo WAV. The TabPlayer exports left the sources and edit history unchanged.
+
+At 960 ticks per quarter note, both apps exported guitar onsets at `0, 480, 960, 1440` for straight feel and `0, 640, 960, 1600` for swing. Both also agreed on the note lengths and pitches. Swing delayed the second and fourth notes by 83.33 ms. The four backing pulse peaks moved by at most four samples in Guitar Pro and three in TabPlayer. The measured peak positions in the two apps differed by at most 45 samples (1.03 ms). Each render contained 88,200 frames.
+
+The current Windows build passed the desktop key-shift and practice-control drivers and all four native practice, transport, tonality and backing-alignment test suites. The desktop key change preserved the playback position, loop and native generation. The practice driver confirmed fixed tempo with a backing and count-in pause and resume. Its five physical loopback assertions were skipped under silent output. The ticket's owner listening and physical playback review remains in THE-207.

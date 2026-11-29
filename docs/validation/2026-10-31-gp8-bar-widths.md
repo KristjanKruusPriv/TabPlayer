@@ -1,6 +1,6 @@
 # GP8 parity D06: bar widths in Design mode
 
-Date: 2026-10-31. Scope: bar widths only. Beat placement is not built (see Limits). Partial: the on-screen drag has not been exercised in the real desktop app.
+Date: 2026-10-31. Scope: bar widths only. Beat placement is not built (see Limits). The 28 November desktop check is recorded in the [native width comparison](2026-11-28-gp8-acceptance-run.md#native-bar-widths).
 
 ## Behavior
 
@@ -15,7 +15,7 @@ Date: 2026-10-31. Scope: bar widths only. Beat placement is not built (see Limit
 - **Older builds.** A build from before this change refuses a project whose log holds `arWidths (its engraving shape is closed), so a project saved with custom widths does not open there. Projects without widths open everywhere.
 - **Other panels.** The Engraving form keeps the applied widths when it applies or resets. A saved style cannot hold widths (rejected on both sides) and applying a style keeps the document's widths.
 - **Layouts.** Handles show in the continuous and page layouts. In the vertical and horizontal screen layouts they are hidden and the panel says why.
-- **Guitar Pro export: not carried.** alphaTab's GPIF writer does not write `displayScale` or `displayWidth`, so a `.gp` export does not hold these widths. Widths read from an imported Guitar Pro file are the starting point and are replaced by an edit for the bars that have one.
+- **Guitar Pro export.** A full-score export preserves imported widths from the verified native track and shared Multitrack views when the layout still matches. TabPlayer can generate a view or add and update width values on complete rows in a matching native view. Multiple-track exports put authored widths in the shared Full score view and preserve the individual part layouts. A single-track, single-staff export puts them in the part view. See the [native width comparison](2026-11-28-gp8-acceptance-run.md#native-bar-widths).
 
 ## Evidence
 
@@ -42,5 +42,5 @@ A fresh Opus reviewer rejected two rounds. Its last Medium, reading imported wei
 - **Widths follow measure edits only through the measure commands above;** any other edit that changes the bar count would leave widths where they are, and widths past the end of the score are ignored.
 - **Estimate while dragging.** The guide line shows the pointer, not the exact result.
 - **Screen layouts.** Vertical and horizontal screen layouts ignore widths.
-- **Not exercised in the desktop app.** Handle placement on physical page layouts (which map through page pagination) and the feel of the drag were not run in a real window; jsdom tests mock the renderer's bounds.
-- **No Guitar Pro export of widths** (above). The `.tabplayer` project and PDF carry them.
+- **Desktop coverage.** The Windows comparison checked a pointer drag and restoring the imported width. Other page and screen arrangements were covered by renderer and component tests.
+- **TabPlayer-authored width changes.** New width edits are available in `.tabplayer` projects and PDF. A generated Guitar Pro view uses the default A4 page width and fixes automatic row breaks. An existing view keeps a measured row's original width and uses the imported page dimensions and margins when adding its first width values. Export warns when a native row is incomplete, the existing native layout has changed or the score contains only one track with multiple staves.

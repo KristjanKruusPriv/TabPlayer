@@ -961,7 +961,7 @@ describe('F27 import field preservation matrix: knowingly dropped fields', () =>
       format: 'gp',
       category: 'layout',
       limit: 'src/export/gp5.test.ts:587',
-      reason: 'Track line breaks are session layout configuration not stored in score.gpif',
+      reason: 'GPIF stores resulting track system lengths for fixed layouts. Raw break positions remain in the native TabPlayer project.',
       verifyClean: (s: model.Score) => {
         targetTrack(s).lineBreaks = new Set([4, 8]);
         const reloaded = roundtrip(s, 'gp');

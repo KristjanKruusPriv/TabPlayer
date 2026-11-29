@@ -9,7 +9,7 @@ import type { MusicSelection } from '../editor/range-types';
 import type { AudioDiagnostics, AuditionNote, AuditionRequest, NativeAudioBridge, NativeAudioStatus, TransportCommand } from './bridge';
 import type { AuditionSource } from './audition';
 import { freezePlan,preparePlan,preparePlanFromScore } from './plan';
-import { effectiveTempos,millisecondsAtTick as effectiveMillisecondsAtTick } from './fermata';
+import { effectiveTempos,millisecondsAtTick } from './fermata';
 import { sameData } from '../same-data';
 import { interpretationsOf } from './interpretation';
 import type { MeasureOccurrence,PlanNote, PlaybackPlan, PlaybackState } from './types';
@@ -120,8 +120,10 @@ export class NativePlaybackController {
       try {
         const scorePlaying=status.playing&&status.practice.phase!=='countIn'&&status.practice.countInRemaining===0;
         if(scorePlaying!==this.viewPlaying){if(scorePlaying)api.play();else api.pause();this.viewPlaying=scorePlaying;}
-        // Notation retains authored tempos (without reference sync or fermata holds) while native playback uses the effective clock.
-        output.updatePosition((this.planTimingKey!==null||!!this.authoredPlan?.fermatas?.length)&&this.authoredPlan?this.millisecondsAtTick(status.tick,this.authoredPlan):status.seconds*1000);
+        // AlphaTab's notation cursor uses its own stepped tempo clock.
+        const authored=this.authoredPlan;
+        const useNotationTime=authored&&(this.planTimingKey!==null||authored.fermatas?.length||authored.tempos.some(tempo=>tempo.rampEndBpm!==undefined));
+        output.updatePosition(useNotationTime?this.notationMillisecondsAtTick(status.tick,authored):status.seconds*1000);
       } finally {this.suppressHandler=prior;}
     }
   }
@@ -436,7 +438,7 @@ export class NativePlaybackController {
       const fitted=practiceForBacking(practice,this.hasBacking?authoredTemposOf(plan):null);
       if(fitted.notice){practice=fitted.settings;this.practice=fitted.settings;this.update({practiceNotice:fitted.notice});}
       const sourceKey=project.base.kind==='file'?project.base.sha256:'blank';
-      this.authoredPlan=authored;this.plan=plan;this.update({endTime:plan.playbackEndTick===undefined?plan.durationMs:effectiveMillisecondsAtTick(plan.playbackEndTick,effectiveTempos(plan.tempos,plan.fermatas))});for(const note of plan.notes){let track=this.notesByTrack.get(note.trackId);if(!track){track=[];this.notesByTrack.set(note.trackId,track);}track.push(note);}
+      this.authoredPlan=authored;this.plan=plan;this.update({endTime:plan.playbackEndTick===undefined?plan.durationMs:millisecondsAtTick(plan.playbackEndTick,effectiveTempos(plan.tempos,plan.fermatas))});for(const note of plan.notes){let track=this.notesByTrack.get(note.trackId);if(!track){track=[];this.notesByTrack.set(note.trackId,track);}track.push(note);}
       const embedded=this.embeddedSource===sourceKey?null:built.embeddedBacking;
       try{await this.bridge.prepare(plan,audioSettings,embedded,sourceKey,practice);}
       catch(error){
@@ -467,15 +469,15 @@ export class NativePlaybackController {
       const output=api.player?.output as synth.IExternalMediaSynthOutput|undefined;if(!output?.updatePosition)return;
       const prior=this.suppressHandler;this.suppressHandler=true;
       try {
-        output.handler={get backingTrackDuration(){return controller.authoredPlan?controller.millisecondsAtTick(controller.authoredPlan.durationTick,controller.authoredPlan):0;},get playbackRate(){return controller.state.speed/100;},set playbackRate(value){if(!controller.suppressHandler)controller.setSpeed(value*100);},masterVolume:1,
-          seekTo(time){if(!controller.suppressHandler)controller.seekToTick(controller.tickAtSeconds(time/1000));},
+        output.handler={get backingTrackDuration(){return controller.authoredPlan?controller.notationMillisecondsAtTick(controller.authoredPlan.durationTick,controller.authoredPlan):0;},get playbackRate(){return controller.state.speed/100;},set playbackRate(value){if(!controller.suppressHandler)controller.setSpeed(value*100);},masterVolume:1,
+          seekTo(time){if(!controller.suppressHandler)controller.seekToTick(controller.notationTickAtSeconds(time/1000));},
           play(){if(!controller.suppressHandler)controller.play();},pause(){if(!controller.suppressHandler)controller.pause();}};
         api.player?.updateSyncPoints([]);
       } finally {this.suppressHandler=prior;}
     };
     api.playerReady.on(attach);attach();this.cleanupView=()=>{api.playerReady.off(attach);const output=api.player?.output as synth.IExternalMediaSynthOutput|undefined;if(output?.updatePosition)output.handler=undefined;};
   }
-  private millisecondsAtTick(tick:number,plan:PlaybackPlan){let elapsed=0;for(let i=0;i<plan.tempos.length;i++){const tempo=plan.tempos[i],end=plan.tempos[i+1]?.tick??plan.durationTick;if(tick<=end)return elapsed+(tick-tempo.tick)*60000/(tempo.bpm*960);elapsed+=(end-tempo.tick)*60000/(tempo.bpm*960);}return elapsed;}
-  private tickAtSeconds(seconds:number){let tick=0,elapsed=0;const tempos=this.authoredPlan?.tempos??[];for(let i=0;i<tempos.length;i++){const t=tempos[i];const end=tempos[i+1]?.tick??this.authoredPlan!.durationTick;const duration=(end-t.tick)*60/(t.bpm*960);if(seconds<=elapsed+duration)return t.tick+(seconds-elapsed)*t.bpm*960/60;elapsed+=duration;tick=end;}return tick;}
+  private notationMillisecondsAtTick(tick:number,plan:PlaybackPlan){let elapsed=0;for(let i=0;i<plan.tempos.length;i++){const tempo=plan.tempos[i],end=plan.tempos[i+1]?.tick??plan.durationTick;if(tick<=end)return elapsed+(tick-tempo.tick)*60000/(tempo.bpm*960);elapsed+=(end-tempo.tick)*60000/(tempo.bpm*960);}return elapsed;}
+  private notationTickAtSeconds(seconds:number){let tick=0,elapsed=0;const tempos=this.authoredPlan?.tempos??[];for(let i=0;i<tempos.length;i++){const t=tempos[i];const end=tempos[i+1]?.tick??this.authoredPlan!.durationTick;const duration=(end-t.tick)*60/(t.bpm*960);if(seconds<=elapsed+duration)return t.tick+(seconds-elapsed)*t.bpm*960/60;elapsed+=duration;tick=end;}return tick;}
   destroy(){this.stop();this.destroyed=true;this.clearPending();this.unlisten();this.cleanupView();this.view=null;this.listeners.clear();}
 }

@@ -36,11 +36,12 @@ try{
   await clickWorkstationButton(page,'Open',{waitForIdle:false});await waitForWorkspaceIdle(page);await page.locator('[aria-label="Music notation"] svg').first().waitFor();
   await clickWorkstationButton(page,'Show instrument');
   const view=page.getByRole('region',{name:'Instrument view'});
+  await view.getByRole('combobox',{name:'Instrument view mode'}).selectOption('both');
   await view.getByRole('checkbox',{name:'Left-handed'}).check();
   await view.getByRole('combobox',{name:'Show'}).selectOption('bar');
   const settingsFile=resolve(appData,'app-settings.json');
   const deadline=Date.now()+15000;let stored=null;
-  while(Date.now()<deadline&&!stored){try{const value=JSON.parse(readFileSync(settingsFile,'utf8'));if(value.instrumentView?.leftHanded===true&&value.instrumentView?.focus==='bar')stored=value;}catch{}if(!stored)await sleep(200);}
+  while(Date.now()<deadline&&!stored){try{const value=JSON.parse(readFileSync(settingsFile,'utf8'));if(value.instrumentView?.leftHanded===true&&value.instrumentView?.focus==='bar'&&value.instrumentView?.mode==='both')stored=value;}catch{}if(!stored)await sleep(200);}
   check('native settings file holds the choices',!!stored);result.settings=stored;
   await page.getByRole('navigation',{name:/views/i}).getByRole('button',{name:'Keyboard',exact:true}).click();
   await page.getByRole('region',{name:'Keyboard panel'}).waitFor();
@@ -59,6 +60,7 @@ try{
   const left=again.getByRole('checkbox',{name:'Left-handed'});
   const deadline2=Date.now()+10000;while(Date.now()<deadline2&&!(await left.isChecked()))await sleep(200);
   check('left-handed is still set after the restart with a fresh profile',await left.isChecked());
+  check('Neck + keys is still set after restart',(await again.getByRole('combobox',{name:'Instrument view mode'}).inputValue())==='both');
   check('Show focus is still the selected bar',(await again.getByRole('combobox',{name:'Show'}).inputValue())==='bar');
   check('the browser copy was refilled from the native settings',await page.evaluate(()=>JSON.parse(localStorage.getItem('tabplayer.instrumentView')??'{}').leftHanded===true));
   check('no page errors',result.errors.length===0);

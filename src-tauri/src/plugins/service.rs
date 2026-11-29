@@ -43,7 +43,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicU32, AtomicU64, Ordering},
+    atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
 };
 use std::time::{Duration, Instant};
 use tabplayer_plugin_protocol::{
@@ -66,6 +66,10 @@ pub fn allow_foreground(_pid: u32) {}
 
 pub const MAX_ACTIVE_SLOTS_PER_DOCUMENT: usize = 8;
 pub const MAX_CRASH_RETRIES: u32 = 3;
+
+/// Sampled instruments can continue loading their kit after the VST3 load returns. Give them time before sending the
+/// first note, including in a fast offline render. The delay runs on the launch or export worker.
+const INSTRUMENT_SETTLE_TIME: Duration = Duration::from_secs(2);
 
 /// The notice for a save the history has no room for.
 pub const NOTICE_HISTORY_FULL: &str = "plugin.history_full";
@@ -151,12 +155,14 @@ pub struct TrackPluginStatus {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExportPluginError {
+    Cancelled,
     Failed { name: String, status: PluginStatus },
 }
 
 impl std::fmt::Display for ExportPluginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            ExportPluginError::Cancelled => f.write_str("Audio export cancelled."),
             ExportPluginError::Failed { name, status } => {
                 write!(f, "Plug-in \"{name}\" failed during export ({status:?}).")
             }
@@ -226,6 +232,8 @@ impl Drop for OfflinePlugins {
 }
 
 pub trait HelperSession: Send + Sync {
+    fn watch(&self, _supervisor: &Supervisor, _key: HelperKey) {}
+    fn settle_instrument(&self) {}
     fn link(&self) -> BridgeLink;
     fn latency(&self) -> u32;
     fn mono(&self) -> bool;
@@ -253,7 +261,6 @@ pub trait HelperSession: Send + Sync {
 }
 
 pub trait Launcher: Send + Sync {
-    #[allow(clippy::too_many_arguments)]
     fn launch_session(
         &self,
         exe: &Path,
@@ -262,8 +269,6 @@ pub trait Launcher: Send + Sync {
         kind: tabplayer_plugin_protocol::control::PluginKind,
         rate: u32,
         state: StateParts,
-        supervisor: &Supervisor,
-        key: HelperKey,
     ) -> Result<Arc<dyn HelperSession>, HelperError>;
 
     fn launch_offline(
@@ -317,6 +322,12 @@ impl RealSession {
 }
 
 impl HelperSession for RealSession {
+    fn watch(&self, supervisor: &Supervisor, key: HelperKey) {
+        supervisor.watch(key, self.process.clone(), self.shared.clone());
+    }
+    fn settle_instrument(&self) {
+        self.process.wait_for_exit(INSTRUMENT_SETTLE_TIME);
+    }
     fn link(&self) -> BridgeLink {
         self.process.link().expect("bridge link after load")
     }
@@ -406,8 +417,6 @@ impl Launcher for RealLauncher {
         kind: tabplayer_plugin_protocol::control::PluginKind,
         rate: u32,
         state: StateParts,
-        supervisor: &Supervisor,
-        key: HelperKey,
     ) -> Result<Arc<dyn HelperSession>, HelperError> {
         let process = Arc::new(HelperProcess::launch(exe, &self.job)?);
         let req = LoadRequest {
@@ -421,7 +430,6 @@ impl Launcher for RealLauncher {
         };
         let loaded = process.load(req)?;
         let shared = Arc::new(InsertShared::default());
-        supervisor.watch(key, process.clone(), shared.clone());
         Ok(Arc::new(RealSession {
             process,
             latency: AtomicU32::new(loaded.latency),
@@ -1460,15 +1468,21 @@ impl PluginService {
                     slot.kind.into(),
                     rate,
                     state_parts,
-                    &supervisor,
-                    key.clone(),
                 );
+                let is_current = |inner: &Inner| {
+                    matches!(inner.slots.get(&key), Some(SlotEntry::Loading { token: current }) if *current == token)
+                };
+                if slot.kind == crate::settings::SlotKind::Instrument
+                    && let Ok(session) = &launch_res
+                {
+                    let still_loading = is_current(&lock(&inner_arc));
+                    if still_loading {
+                        session.settle_instrument();
+                    }
+                }
 
                 let mut inner = lock(&inner_arc);
-                if !matches!(
-                    inner.slots.get(&key),
-                    Some(SlotEntry::Loading { token: current }) if *current == token
-                ) {
+                if !is_current(&inner) {
                     // The slot went, or another launch replaced this one: what this one started is not wanted.
                     drop(inner);
                     if let Ok(session) = launch_res {
@@ -1482,6 +1496,7 @@ impl PluginService {
                 match launch_res {
                     Ok(session) => {
                         let latency = session.latency();
+                        session.watch(&supervisor, key.clone());
                         inner.slots.insert(
                             key,
                             SlotEntry::Ready {
@@ -1661,15 +1676,6 @@ impl PluginService {
             }
         };
 
-        let dummy_key = HelperKey {
-            document_id: "__default_state__".into(),
-            track_id: format!(
-                "__default_state_{}__",
-                self.launch_tokens.fetch_add(1, Ordering::Relaxed)
-            ),
-            class_id: class_id.into(),
-        };
-
         let empty_state = StateParts {
             component: Vec::new(),
             controller: Vec::new(),
@@ -1684,12 +1690,8 @@ impl PluginService {
                 entry.kind.into(),
                 rate,
                 empty_state,
-                &self.supervisor,
-                dummy_key.clone(),
             )
             .map_err(|e| e.to_string())?;
-        // A throwaway helper is not supervised (review L5).
-        self.supervisor.unwatch(&dummy_key);
 
         let result = session.get_state().map_err(|e| e.to_string());
         retire(&self.inner, vec![session]);
@@ -1703,11 +1705,22 @@ impl PluginService {
         slots: &[SlotRequest],
         rate: u32,
     ) -> Result<OfflinePlugins, ExportPluginError> {
+        self.offline_inserts_cancellable(slots, rate, &AtomicBool::new(false))
+    }
+
+    pub fn offline_inserts_cancellable(
+        &self,
+        slots: &[SlotRequest],
+        rate: u32,
+        cancel: &AtomicBool,
+    ) -> Result<OfflinePlugins, ExportPluginError> {
         let mut inserts = Vec::new();
         let mut warnings = Vec::new();
         let mut sessions: Vec<Arc<dyn HelperSession>> = Vec::new();
+        let mut prepared_requests = Vec::new();
         let mut descriptors = Vec::new();
         let mut active_count = 0;
+        let mut instrument_ready_at = None;
 
         let fail = |sessions: &mut Vec<Arc<dyn HelperSession>>, name: &str, status| {
             retire(&self.inner, std::mem::take(sessions));
@@ -1716,8 +1729,15 @@ impl PluginService {
                 status,
             })
         };
+        let cancelled = |sessions: &mut Vec<Arc<dyn HelperSession>>| {
+            retire(&self.inner, std::mem::take(sessions));
+            Err(ExportPluginError::Cancelled)
+        };
 
         for request in slots {
+            if cancel.load(Ordering::Acquire) {
+                return cancelled(&mut sessions);
+            }
             let slot = &request.slot;
             if !slot.active {
                 continue;
@@ -1841,11 +1861,36 @@ impl PluginService {
                     return fail(&mut sessions, &slot.name, status);
                 }
             };
+            if slot.kind == crate::settings::SlotKind::Instrument {
+                instrument_ready_at = Some(Instant::now() + INSTRUMENT_SETTLE_TIME);
+            }
+            prepared_requests.push(request);
+            sessions.push(session);
+        }
 
+        // The early instruments have been settling while the remaining helpers launched.
+        while let Some(remaining) =
+            instrument_ready_at.and_then(|ready_at| ready_at.checked_duration_since(Instant::now()))
+        {
+            if cancel.load(Ordering::Acquire) {
+                return cancelled(&mut sessions);
+            }
+            std::thread::sleep(remaining.min(Duration::from_millis(20)));
+        }
+        if cancel.load(Ordering::Acquire) {
+            return cancelled(&mut sessions);
+        }
+
+        // A plug-in can announce different latency while its state is settling.
+        for (index, request) in prepared_requests.into_iter().enumerate() {
+            let slot = &request.slot;
+            let session = sessions[index].clone();
+            if !session.is_alive() {
+                return fail(&mut sessions, &slot.name, PluginStatus::Crashed);
+            }
             let link = session.link();
             let latency = session.latency();
             let shared = session.shared();
-            sessions.push(session.clone());
             let insert = match crate::audio::plugin_insert::PluginInsert::new_of_kind(
                 slot.kind,
                 link,
@@ -2669,8 +2714,6 @@ pub(crate) mod fakes {
             kind: tabplayer_plugin_protocol::control::PluginKind,
             rate: u32,
             _state: StateParts,
-            _supervisor: &Supervisor,
-            _key: HelperKey,
         ) -> Result<Arc<dyn HelperSession>, HelperError> {
             self.kinds.lock().unwrap().push(kind);
             self.start(rate)
@@ -3385,11 +3428,24 @@ mod tests {
         let mut synth = test_slot(&rig.class_id, &rig.state_id);
         synth.kind = SlotKind::Instrument;
         let req = vec![request("track_0", synth.clone())];
-        let offline = rig.service.offline_inserts("doc1", &req, 48_000).unwrap();
+        let offline = std::thread::scope(|scope| {
+            let export = scope.spawn(|| rig.service.offline_inserts("doc1", &req, 48_000));
+            let started = Instant::now();
+            loop {
+                if let Some(session) = rig.launcher.last_session.lock().unwrap().clone() {
+                    session.latency.store(64, Ordering::Release);
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            export.join().unwrap().unwrap()
+        });
         assert!(offline.warnings.is_empty());
         assert_eq!(offline.inserts.len(), 1);
         let insert = &offline.inserts[0].1;
         assert_eq!(insert.kind(), SlotKind::Instrument);
+        assert_eq!(insert.pipeline_and_latency().1, 64);
         assert_eq!(
             insert.delay_frames(),
             tabplayer_plugin_protocol::limits::BLOCK_FRAMES + insert.pipeline_and_latency().1
@@ -3406,6 +3462,36 @@ mod tests {
         assert!(offline.inserts.is_empty());
         assert_eq!(offline.warnings.len(), 1);
         assert_eq!(offline.warnings[0].status, PluginStatus::Missing);
+    }
+
+    #[test]
+    fn cancelling_an_export_during_instrument_startup_retires_the_helper() {
+        let rig = test_rig();
+        let requests = [instrument_on("drums", &rig.class_id, &rig.state_id, true)];
+        let cancel = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            let (finished, result) = std::sync::mpsc::channel();
+            let service = &rig.service;
+            let cancel = &cancel;
+            scope.spawn(move || {
+                let cancelled = matches!(
+                    service.offline_inserts_cancellable(&requests, 48_000, cancel),
+                    Err(ExportPluginError::Cancelled)
+                );
+                finished.send(cancelled).unwrap();
+            });
+            let started = Instant::now();
+            let session = loop {
+                if let Some(session) = rig.launcher.last_session.lock().unwrap().clone() {
+                    break session;
+                }
+                assert!(started.elapsed() < Duration::from_secs(2));
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            cancel.store(true, Ordering::Release);
+            assert!(result.recv_timeout(Duration::from_secs(1)).unwrap());
+            assert!(session.shutdown_called.load(Ordering::Acquire));
+        });
     }
 
     #[test]

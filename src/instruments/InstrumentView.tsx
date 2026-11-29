@@ -7,11 +7,13 @@ import type { BeatTarget } from '../project';
 import { formatPitch } from '../tuning';
 import { busyGuard } from '../ui';
 import { describePartialCapo, getPartialCapo, openStringKey } from '../editor/partial-capo';
-import { describeBanjoDrone, getBanjoDrone } from '../editor/banjo-drone';
-import { busyHint, entryBeat, entryNotes, fretTarget, hitTarget, instrumentTarget, keyTarget, noBeatHint, padTarget, type EntryAction, type EntryContext, type EntryFollow, type EntryTarget } from './entry';
+import { describeBanjoDrone, fretExists, getBanjoDrone } from '../editor/banjo-drone';
+import { busyHint, entryBeat, entryNotes, frettedKey, fretTarget, hitTarget, instrumentTarget, keyTarget, noBeatHint, padTarget, type EntryAction, type EntryContext, type EntryFollow, type EntryTarget } from './entry';
+import type { ScaleOverlay } from '../editor/harmony-types';
 import { DrumsArt, FretboardArt, KeyboardArt, cymbalIds, neckGeometry, shellHeightOf, surfaceDepthOf, targetDepthOf } from './instrument-art';
-import { drumPieces, instrumentHits, kitOrder, ownerOf, percussionInstruments, type Instrument } from './drum-kit';
+import { drumPieces, instrumentHits, instrumentOf, kitOrder, ownerOf, percussionInstruments, type Instrument } from './drum-kit';
 import type { HeldNote } from './focus';
+import { planNoteIndex } from './performed-ties';
 import { PercussionArt } from './percussion-art';
 import { fretPositions } from './fret-positions';
 import { readInstrumentViewPreferences, subscribeInstrumentViewPreferences, writeInstrumentViewPreferences, type InstrumentMode, type NoteNames } from './view-preferences';
@@ -33,6 +35,8 @@ export interface InstrumentViewProps {
   onSelect?: (target: BeatTarget, string: number | undefined, noteIndex: number | undefined, by: PickBy) => void;
   /** The beat and note selected in the score; a repeated pick of the same position moves on from it. */
   selected?: { target: BeatTarget; noteIndex: number | null } | null;
+  scaleOverlay?:ScaleOverlay;
+  onClearScale?:()=>void;
 }
 export interface InstrumentEntry {
   target: BeatTarget | null; busy: boolean;
@@ -41,17 +45,15 @@ export interface InstrumentEntry {
   onEdit: (command: EditCommand, follow: EntryFollow) => void;
 }
 /** `hit`, an articulation id, is only known in edit mode, where the score says exactly which hit a note is; playback knows a pitch. */
-type ShownNote = Pick<PlanNote, 'id' | 'key' | 'source'> & { hit?: number | null; /** A tied continuation of an earlier note: held, not struck. */ held?: boolean; /** Its place in the beat's notes. */ index?: number };
+type ShownNote = Pick<PlanNote, 'id' | 'key' | 'source'> & { hit?: number | null; writtenStart?:number; /** A tied continuation of an earlier note: held, not struck. */ held?: boolean; /** Its place in the beat's notes. */ index?: number };
 /** How a note was picked: a pointer leaves the focus to the score, a key press keeps it on the instrument. */
 export type PickBy = 'pointer' | 'keyboard';
 /** Outside entry mode the shown notes can be picked to select them in the score; null when the view cannot select. */
 interface Picking { selected: { target: BeatTarget; noteIndex: number | null } | null; send: (note: ShownNote, by: PickBy) => void }
 const sameBeat = (a: BeatTarget, b: BeatTarget) => a.track === b.track && a.staff === b.staff && a.bar === b.bar && a.voice === b.voice && a.beat === b.beat;
 /** Where a note comes in the score: by beat, and within a beat by its place in it. */
-const beatOrder = (a: ShownNote, b: ShownNote) => a.source.target.bar - b.source.target.bar || a.source.target.beat - b.source.target.beat || a.source.target.voice - b.source.target.voice;
+const beatOrder = (a: ShownNote, b: ShownNote) => a.source.target.bar - b.source.target.bar || (a.writtenStart??a.source.target.beat) - (b.writtenStart??b.source.target.beat) || a.source.target.voice - b.source.target.voice;
 const inScoreOrder = (a: ShownNote, b: ShownNote) => beatOrder(a, b) || (a.index ?? 0) - (b.index ?? 0);
-/** The place of a planned note in its beat, from its id (...track/staff/bar/voice/beat/index/played bar/occurrence/attack). */
-function planNoteIndex(id: string) { const value = Number(id.split('/').at(-4)); return Number.isInteger(value) && value >= 0 ? value : undefined; }
 /** Groups the notes that share a position into one pick each, in musical order: by first beat, then by rank (string or pitch). */
 function groupPicks<T extends { note?: ShownNote }>(items: readonly T[], idOf: (item: T) => string, rankOf: (item: T) => number) {
   const groups = new Map<string, { id: string; first: T; notes: ShownNote[]; rank: number }>();
@@ -125,8 +127,21 @@ const percussionNames = [
   'Acoustic bass drum','Bass drum','Side stick','Acoustic snare','Hand clap','Electric snare','Low floor tom','Closed hi-hat','High floor tom','Pedal hi-hat','Low tom','Open hi-hat','Low-mid tom','Hi-mid tom','Crash cymbal 1','High tom','Ride cymbal 1','Chinese cymbal','Ride bell','Tambourine','Splash cymbal','Cowbell','Crash cymbal 2','Vibraslap','Ride cymbal 2','Hi bongo','Low bongo','Mute hi conga','Open hi conga','Low conga','High timbale','Low timbale','High agogo','Low agogo','Cabasa','Maracas','Short whistle','Long whistle','Short guiro','Long guiro','Claves','Hi wood block','Low wood block','Mute cuica','Open cuica','Mute triangle','Open triangle',
 ];
 const percussionName = (key: number) => percussionNames[key-35] ?? `Percussion ${formatPitch(key)} (${key})`;
+const writtenPercussionName = (key: number, piece: Instrument | undefined) =>
+  piece && piece!==instrumentOf('',key) ? piece.label : percussionName(key);
 
-function Fretboard({staff, notes, mode, leftHanded, pick, entry}: {staff: model.Staff; notes: readonly ShownNote[]; mode: 'guitar' | 'bass'; leftHanded: boolean; pick: Picking | null; entry?: EntryState}) {
+type ScaleMark='root'|'tone';
+function scaleMark(scale:ScaleOverlay|undefined,key:number):ScaleMark|undefined {
+  const pitchClass=key%12;
+  return key>=0&&key<=127&&scale?.pitchClasses.has(pitchClass)?(pitchClass===scale.root?'root':'tone'):undefined;
+}
+const scaleNames:Record<ScaleMark,MessageKey>={root:'scales.overlay_root',tone:'scales.overlay_tone'};
+function ScaleDot({mark,x,y,string,fret}:{mark:ScaleMark;x:number;y:number;string?:number;fret?:number}) {
+  const radius=string===undefined?(mark==='root'?4.8:3.2):(mark==='root'?3.1:2.3);
+  return <circle className="instrument-scale-dot" data-root={mark==='root'||undefined} data-scale={string===undefined?undefined:mark} data-string={string} data-fret={fret} cx={x} cy={y} r={radius} aria-hidden="true"/>;
+}
+
+function Fretboard({staff, notes, mode, leftHanded, pick, entry,scale}: {staff: model.Staff; notes: readonly ShownNote[]; mode: 'guitar' | 'bass'; leftHanded: boolean; pick: Picking | null; entry?: EntryState;scale?:ScaleOverlay}) {
   const { t } = useI18n();
   const rove=useRoving();
   if (!staff.tuning.length) return <p className="instrument-empty">{t('instruments.no_tuning')}</p>;
@@ -142,6 +157,7 @@ function Fretboard({staff, notes, mode, leftHanded, pick, entry}: {staff: model.
   const openKeys = staff.tuning.map((_,index)=>formatPitch(openStringKey(staff,staff.tuning.length-index))).join(',');
   const name=`${mode === 'bass' ? t('instruments.fretboard_bass') : t('instruments.fretboard_guitar')}${leftHanded ? t('instruments.left_handed_suffix') : ''}`;
   const partial = describePartialCapo(getPartialCapo(staff)), drone = getBanjoDrone(staff);
+  const scaleAt=(string:number,fret:number)=>scale&&fretExists(staff,string,fret)?scaleMark(scale,frettedKey(staff,string,fret)):undefined;
   return <>
     <p className="instrument-detail">{[t('instruments.detail_staff',{staff:staff.index+1,strings:staff.tuning.length,capo:staff.capo}),staff.capo?t('instruments.detail_capo_relative'):'',partial?t('instruments.detail_partial_relative',{description:partial}):'',drone?t('instruments.detail_drone_follows',{description:describeBanjoDrone(drone)}):'',t('instruments.detail_open',{pitches:staff.tuning.map((_,index)=>formatPitch(openStringKey(staff,staff.tuning.length-index))).join(' ')})].filter(Boolean).join(' · ')}</p>
     <div className="instrument-canvas instrument-fretboard"><svg role={entry||pick?'group':'img'} aria-label={name} viewBox={`0 0 ${width} 226`}>
@@ -149,6 +165,10 @@ function Fretboard({staff, notes, mode, leftHanded, pick, entry}: {staff: model.
       {/* The hardware is one memoised layer; only the notes and entry targets below are drawn again as playback moves. */}
       <FretboardArt strings={staff.tuning.length} openKeys={openKeys} mode={mode} leftHanded={leftHanded} maxFret={maxFret}/>
       <g data-handedness={leftHanded?'left':'right'} transform={leftHanded?`matrix(-1 0 0 1 ${width} 0)`:undefined}>
+      {scale&&staff.tuning.map((_,index)=>Array.from({length:maxFret+1},(_,fret)=>{
+        const string=staff.tuning.length-index,mark=scaleAt(string,fret);
+        return mark&&<ScaleDot key={`${string}/${fret}`} mark={mark} string={string} fret={fret} x={position(fret)} y={top+index*row}/>;
+      }))}
       {[...positions.filter(p=>p.held),...positions.filter(p=>!p.held)].map(({id: noteId,key,string,fret,held: tied})=><g key={noteId} className={`fret-note${tied?' held':''}`} data-note-id={noteId} data-string={string} data-fret={fret} data-key={key} data-held={tied?'true':undefined}>
         <circle className="fret-note-halo" cx={position(fret)} cy={top+(staff.tuning.length-string)*row} r="6.6"/><circle cx={position(fret)} cy={top+(staff.tuning.length-string)*row} r="4"/><title>{tied?t('instruments.held_note',{pitch:formatPitch(key),string,fret}):`${formatPitch(key)} · string ${string} · fret ${fret}`}</title>
       </g>)}
@@ -158,8 +178,8 @@ function Fretboard({staff, notes, mode, leftHanded, pick, entry}: {staff: model.
         // Each pick fills the fret cell and reaches up and down as far as it can without meeting a neighbouring pick: halfway to the next marked string in its fret, or 7 units when none is there.
         let up=7, down=7;
         for (const other of picks) if (other!==group && other.first.fret===fret) { const gap=top+(staff.tuning.length-other.first.string)*row-cy; if (gap<0) up=Math.min(up,-gap/2); else down=Math.min(down,gap/2); }
-        const x=fret===0 ? left-31 : boundary(fret-1), cell=fret===0 ? 28 : boundary(fret)-boundary(fret-1);
-        return <g key={group.id} className="fret-pick" data-string={string} data-fret={fret} {...pickProps(roving,group.id,pickOrder,pick,group.notes,note=>t('instruments.select_note',{note:formatPitch(note.key),bar:note.source.target.bar+1,beat:note.source.target.beat+1}))}>
+        const x=fret===0 ? left-31 : boundary(fret-1), cell=fret===0 ? 28 : boundary(fret)-boundary(fret-1),mark=scaleAt(string,fret);
+        return <g key={group.id} className="fret-pick" data-string={string} data-fret={fret} {...pickProps(roving,group.id,pickOrder,pick,group.notes,note=>t('instruments.select_note',{note:formatPitch(note.key),bar:note.source.target.bar+1,beat:note.source.target.beat+1}))} aria-description={mark?t(scaleNames[mark]):undefined}>
           <title>{tied?t('instruments.held_note',{pitch:formatPitch(group.first.key),string,fret}):`${formatPitch(group.first.key)} · string ${string} · fret ${fret}`}</title>
           <rect className="fret-hit" x={x} y={cy-up} width={cell} height={up+down} fill="transparent"/>
         </g>;
@@ -177,7 +197,8 @@ function Fretboard({staff, notes, mode, leftHanded, pick, entry}: {staff: model.
             if (!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Home','End'].includes(key) || ns < 1 || ns > staff.tuning.length || nf < 0 || nf > maxFret) return null;
             return `${ns}/${nf}`;
           };
-          return <rect key={item} className="entry-target" data-entry-string={string} data-entry-fret={fret} x={x} y={upper} width={width} height={lower-upper} {...entryProps(roving, item, entry, fretTarget(entry.ctx, string, fret), move)}/>;
+          const mark=scaleAt(string,fret);
+          return <rect key={item} className="entry-target" data-entry-string={string} data-entry-fret={fret} x={x} y={upper} width={width} height={lower-upper} {...entryProps(roving, item, entry, fretTarget(entry.ctx, string, fret), move)} aria-description={mark?t(scaleNames[mark]):undefined}/>;
         });
       }) : null}
       </g>
@@ -185,7 +206,7 @@ function Fretboard({staff, notes, mode, leftHanded, pick, entry}: {staff: model.
   </>;
 }
 
-function Keyboard({staves,notes,compact,names,pick,entry}: {staves: readonly model.Staff[]; notes: readonly ShownNote[]; compact:boolean; names: NoteNames; pick: Picking | null; entry?: EntryState}) {
+function Keyboard({staves,notes,compact,names,pick,entry,scale}: {staves: readonly model.Staff[]; notes: readonly ShownNote[]; compact:boolean; names: NoteNames; pick: Picking | null; entry?: EntryState;scale?:ScaleOverlay}) {
   const { t } = useI18n();
   const rove=useRoving();
   const sourceRange = useMemo(()=>{
@@ -207,41 +228,59 @@ function Keyboard({staves,notes,compact,names,pick,entry}: {staves: readonly mod
   const picks = !entry && pick ? groupPicks(notes.map(note=>({note,key:note.key})), item=>String(item.key), item=>item.key) : [], pickOrder = picks.map(group=>group.id), pickByKey = new Map(picks.map(group=>[group.first.key,group]));
   const roving = entry ? rove(order, order.includes('60') ? '60' : order[0]) : rove(pickOrder, pickOrder[0] ?? '');
   const props = (key: number) => entry ? {className: 'entry-target', ...entryProps(roving, String(key), entry, keyTarget(entry.ctx, key), (name, from) => stepKeys(order, name, from, ['ArrowRight','ArrowUp'], ['ArrowLeft','ArrowDown']))} : pick && pickByKey.has(key) ? pickProps(roving, String(key), pickOrder, pick, pickByKey.get(key)!.notes, note=>t('instruments.select_note',{note:formatPitch(note.key),bar:note.source.target.bar+1,beat:note.source.target.beat+1})) : {};
+  const markProps=(key:number,mark:ScaleMark|undefined)=>({'data-scale':mark,'aria-description':mark&&(entry||pickByKey.has(key))?t(scaleNames[mark]):undefined});
   const total=white.length*keyWidth;
   return <div className="instrument-canvas instrument-keyboard"><svg role={entry||pick?'group':'img'} aria-label={t('instruments.keyboard')} viewBox={`0 0 ${total} 125`} style={{minWidth:total*(compact?80/125:1)}}>
     <title>{`Keyboard · sounding pitches ${formatPitch(low)} to ${formatPitch(high)}`}</title>
     {/* The keys are one memoised layer; each key below only holds its hit area, its lit mark and its label. */}
     <KeyboardArt low={low} high={high}/>
-    {white.map(({key,x})=><g key={key} data-key={key} data-key-color="white" data-active={active.has(key)} data-held={tiedKeys.has(key)?'true':undefined} {...props(key)} className={`piano-key white${active.has(key)?' active':''}${tiedKeys.has(key)?' held':''}${entry?' entry-target':''}${!entry&&pick&&pickByKey.has(key)?' selectable':''}`}><rect className="key-area" x={x+1} y="9" width={keyWidth-2} height="110" rx="3"/>{active.has(key)?<rect className="key-hit" x={x+3} y="88" width={keyWidth-6} height="27" rx="3"/>:null}{active.has(key)?<text x={x+keyWidth/2} y="107" textAnchor="middle">{noteLabel(key,names)}</text>:null}<title>{formatPitch(key)}</title></g>)}
-    {black.map(({key,x})=><g key={key} data-key={key} data-key-color="black" data-active={active.has(key)} data-held={tiedKeys.has(key)?'true':undefined} {...props(key)} className={`piano-key black${active.has(key)?' active':''}${tiedKeys.has(key)?' held':''}${entry?' entry-target':''}${!entry&&pick&&pickByKey.has(key)?' selectable':''}`}><rect className="key-area" x={x} y="8" width="16" height="69" rx="3"/>{active.has(key)?<rect className="key-hit" x={x+2} y="53" width="12" height="19" rx="2"/>:null}{active.has(key)?<text x={x+8} y="66" textAnchor="middle">{noteLabel(key,names)}</text>:null}<title>{formatPitch(key)}</title></g>)}
+    {white.map(({key,x})=>{
+      const mark=scaleMark(scale,key);
+      return <g key={key} data-key={key} data-key-color="white" data-active={active.has(key)} data-held={tiedKeys.has(key)?'true':undefined} {...props(key)} {...markProps(key,mark)} className={`piano-key white${active.has(key)?' active':''}${tiedKeys.has(key)?' held':''}${entry?' entry-target':''}${!entry&&pick&&pickByKey.has(key)?' selectable':''}`}><rect className="key-area" x={x+1} y="9" width={keyWidth-2} height="110" rx="3"/>{mark&&<ScaleDot mark={mark} x={x+keyWidth/2} y={81}/>}{active.has(key)?<rect className="key-hit" x={x+3} y="88" width={keyWidth-6} height="27" rx="3"/>:null}{active.has(key)?<text x={x+keyWidth/2} y="107" textAnchor="middle">{noteLabel(key,names)}</text>:null}<title>{formatPitch(key)}</title></g>;
+    })}
+    {black.map(({key,x})=>{
+      const mark=scaleMark(scale,key);
+      return <g key={key} data-key={key} data-key-color="black" data-active={active.has(key)} data-held={tiedKeys.has(key)?'true':undefined} {...props(key)} {...markProps(key,mark)} className={`piano-key black${active.has(key)?' active':''}${tiedKeys.has(key)?' held':''}${entry?' entry-target':''}${!entry&&pick&&pickByKey.has(key)?' selectable':''}`}><rect className="key-area" x={x} y="8" width="16" height="69" rx="3"/>{mark&&<ScaleDot mark={mark} x={x+8} y={46}/>}{active.has(key)?<rect className="key-hit" x={x+2} y="53" width="12" height="19" rx="2"/>:null}{active.has(key)?<text x={x+8} y="66" textAnchor="middle">{noteLabel(key,names)}</text>:null}<title>{formatPitch(key)}</title></g>;
+    })}
   </svg></div>;
 }
 
-function DrumKit({notes, entry}: {notes: readonly ShownNote[]; entry?: EntryState}) {
+function DrumKit({track,notes,pick,entry}: {track:model.Track;notes: readonly ShownNote[];pick:Picking|null;entry?: EntryState}) {
   const { t } = useI18n();
   const rove=useRoving(), [focused,setFocused]=useState<string|null>(null);
-  // Edit mode lights the instrument that owns each hit; the pitch only decides for notes without an articulation, as in playback.
-  const struck = notes.filter(note=>note.hit!=null), keys = new Set(notes.filter(note=>note.hit==null).map(note=>note.key)), kitKeys = new Set([...drumPieces,...percussionInstruments].flatMap(piece=>piece.keys));
-  const owners = new Map(struck.map(note=>[note, entry ? ownerOf(entry.ctx.staff.track, note.hit!) : undefined])), held = new Set([...owners.values()].flatMap(item=>item?[item.id]:[]));
-  const auxiliary = [...new Set([...[...keys].filter(key=>!kitKeys.has(key)),...struck.filter(note=>!owners.get(note)).map(note=>note.key)])];
-  const lit = (item: Instrument) => held.has(item.id) || item.keys.some(key=>keys.has(key));
-  const kit = [...drumPieces].sort((a,b)=>a.x-b.x), order = entry ? [...kit.map(piece=>piece.id),...percussionInstruments.map(item=>item.id),...auxiliary.map(key=>`pad/${key}`)] : [], roving = rove(order, order[0] ?? '');
+  // A written hit identifies its piece even when another piece plays the same MIDI key.
+  const positions=notes.map(note=>{
+    const piece=note.hit==null?instrumentOf('',note.key):ownerOf(track,note.hit);
+    return {note,id:piece?.id??`pad/${note.key}`};
+  });
+  const groups=groupPicks(positions,position=>position.id,position=>position.note.key),byId=new Map(groups.map(group=>[group.id,group]));
+  const auxiliary=groups.flatMap(group=>group.id.startsWith('pad/')?[group.first.note.key]:[]);
+  const lit=(item:Instrument)=>byId.has(item.id);
+  const kit=[...drumPieces].sort((a,b)=>a.x-b.x),order=[...kit.map(piece=>piece.id),...percussionInstruments.map(item=>item.id),...auxiliary.map(key=>`pad/${key}`)].filter(id=>entry||pick&&byId.has(id));
+  const roving=rove(order,order[0]??'');
+  const pickHit=(id:string,label:string)=>{
+    const group=byId.get(id);
+    return pick&&group?pickProps(roving,id,order,pick,group.notes,note=>t('instruments.select_note',{note:label,bar:note.source.target.bar+1,beat:note.source.target.beat+1})):{};
+  };
   const chosen = entry && focused ? [...drumPieces,...percussionInstruments].find(item=>item.id===focused) : undefined, hits = entry && chosen ? instrumentHits(entry.ctx.staff.track, chosen) : [];
   const move = (name: string, from: string) => stepKeys(order, name, from, ['ArrowRight','ArrowDown'], ['ArrowLeft','ArrowUp']);
   // The hits show while their instrument or the row itself has focus, so reaching the row from the instrument keeps them.
   const focusIn = (event: ReactFocusEvent) => { const id = (event.target as Element).closest('[data-entry-target]')?.getAttribute('data-entry-target'); if (id) setFocused(id.startsWith('pad/') ? null : id); };
   const focusOut = (event: ReactFocusEvent) => { if (document.activeElement === event.target) return; const to = event.relatedTarget as Element | null, view = event.currentTarget.closest('.instrument-view'); if (!to || !view?.contains(to) || !to.closest('[data-entry-target],.drum-hits')) setFocused(null); };
-  const struckNames = (item: Instrument) => [...item.keys.filter(key=>keys.has(key)).map(percussionName),...(entry ? struck.filter(note=>owners.get(note)===item).map(note=>instrumentHits(entry.ctx.staff.track, item).find(hit=>hit.id===note.hit)?.name ?? percussionName(note.key)) : [])];
+  const struckNames=(item:Instrument)=>(byId.get(item.id)?.notes??[]).map(note=>{
+    const hit=entry && note.hit!=null ? instrumentHits(track,item).find(hit=>hit.id===note.hit) : undefined;
+    return hit?.name??writtenPercussionName(note.key,item);
+  });
   return <>
-    <div className="instrument-canvas instrument-drums" onFocus={focusIn} onBlur={focusOut}><svg role={entry?'group':'img'} aria-label={t('instruments.drum_kit')} viewBox="0 0 860 300">
+    <div className="instrument-canvas instrument-drums" onFocus={focusIn} onBlur={focusOut}><svg role={entry||pick?'group':'img'} aria-label={t('instruments.drum_kit')} viewBox="0 0 860 300">
       <title>{t('instruments.drum_kit_active')}</title>
       {/* The kit is one memoised layer; each piece below only holds its hit area, its lit mark and its name when struck. */}
       <DrumsArt pieces={drumPieces}/>
       {kitOrder(drumPieces).map(piece=>{
         const active=lit(piece), cymbal=cymbalIds.includes(piece.id);
         const r=piece.r,ry=surfaceDepthOf(piece),shellHeight=shellHeightOf(piece),upright=`rotate(${-piece.tilt})`;
-        return <g key={piece.id} data-drum={piece.id} data-active={active} className={`drum-piece${cymbal?' cymbal':''}${active?' active':''}${entry?' entry-target':''}`} transform={`translate(${piece.x},${piece.y}) rotate(${piece.tilt})`} {...(entry?entryProps(roving, piece.id, entry, instrumentTarget(entry.ctx, piece), move):{})}>
-          <title>{`${piece.label}${active?` · ${struckNames(piece).join(', ')}`:''}`}</title>
+        return <g key={piece.id} data-drum={piece.id} data-active={active} className={`drum-piece${cymbal?' cymbal':''}${active?' active':''}${entry?' entry-target':''}`} transform={`translate(${piece.x},${piece.y}) rotate(${piece.tilt})`} {...(entry?entryProps(roving, piece.id, entry, instrumentTarget(entry.ctx, piece), move):pickHit(piece.id,piece.label))}>
+          <title>{[...new Set([piece.label,...struckNames(piece)])].join(' · ')}</title>
           {cymbal ? <ellipse className="drum-area" cx="0" cy="0" rx={r} ry={targetDepthOf(piece)}/>
             : piece.id.startsWith('kick') ? <circle className="drum-area" cx="0" cy="0" r={r}/>
             : <path className="drum-area" d={`M${-r} 0V${shellHeight}C${-r} ${shellHeight+ry*1.33} ${r} ${shellHeight+ry*1.33} ${r} ${shellHeight}V0A${r} ${ry} 0 0 0 ${-r} 0Z`}/>}
@@ -250,28 +289,35 @@ function DrumKit({notes, entry}: {notes: readonly ShownNote[]; entry?: EntryStat
         </g>;
       })}
     </svg></div>
-    <div className="instrument-percussion" role="group" aria-label={t('instruments.percussion')} onFocus={focusIn} onBlur={focusOut}>{percussionInstruments.map(item=>{const on=lit(item);return <div key={item.id} className={`percussion-item${on?' active':''}${entry?' entry-target':''}`} data-percussion={item.id} data-active={on} title={item.label} {...(entry?entryProps(roving, item.id, entry, instrumentTarget(entry.ctx, item), move):{})}><PercussionArt id={item.id}/><span>{item.label}</span></div>;})}</div>
+    <div className="instrument-percussion" role="group" aria-label={t('instruments.percussion')} onFocus={focusIn} onBlur={focusOut}>{percussionInstruments.map(item=>{const on=lit(item);return <div key={item.id} className={`percussion-item${on?' active':''}${entry?' entry-target':''}`} data-percussion={item.id} data-active={on} title={item.label} {...(entry?entryProps(roving, item.id, entry, instrumentTarget(entry.ctx, item), move):pickHit(item.id,item.label))}><PercussionArt id={item.id}/><span>{item.label}</span></div>;})}</div>
     {entry ? <div className="drum-hits-slot">{chosen&&hits.length>1 ? <div className="drum-hits" role="group" aria-label={`${chosen.label} hits`} onFocus={focusIn} onBlur={focusOut} onMouseDown={event=>event.preventDefault()}>{hits.map(hit=>{const pressed=entry.ctx.notes.some(note=>note.articulation===hit.id),target=hitTarget(entry.ctx,hit.id,hit.label);return <button type="button" key={hit.id} aria-pressed={pressed} {...busyGuard<HTMLButtonElement>({unavailable:!!entry.disabled||!target.action,onClick:()=>{if(target.action)entry.send(target.action);}})}>{hit.name}</button>;})}</div> : null}</div> : null}
-    {auxiliary.length>0 ? <div className="instrument-percussion-pads" aria-label={t('instruments.additional_percussion')} onFocus={focusIn} onBlur={focusOut}>{auxiliary.map(key=><span className={entry?'percussion-pad entry-target':'percussion-pad'} data-percussion-key={key} data-active="true" key={key} {...(entry?entryProps(roving, `pad/${key}`, entry, padTarget(entry.ctx, key, percussionName(key)), move):{})}>{percussionName(key)}</span>)}</div> : null}
+    {auxiliary.length>0 ? <div className="instrument-percussion-pads" aria-label={t('instruments.additional_percussion')} onFocus={focusIn} onBlur={focusOut}>{auxiliary.map(key=><span className={entry?'percussion-pad entry-target':'percussion-pad'} data-percussion-key={key} data-active="true" key={key} {...(entry?entryProps(roving, `pad/${key}`, entry, padTarget(entry.ctx, key, percussionName(key)), move):pickHit(`pad/${key}`,percussionName(key)))}>{percussionName(key)}</span>)}</div> : null}
   </>;
 }
 
-export function InstrumentView({score,track:trackIndex,staff:staffIndex,notes,caption: captionProp,empty: emptyProp,controls,entry:entryProps_,held,lockedMode,onSelect,selected}: InstrumentViewProps) {
+export function InstrumentView({score,track:trackIndex,staff:staffIndex,notes,caption: captionProp,empty: emptyProp,controls,entry:entryProps_,held,lockedMode,onSelect,selected,scaleOverlay,onClearScale}: InstrumentViewProps) {
   const { t } = useI18n();
+  const heading=useRef<HTMLHeadingElement>(null);
   const caption = captionProp ?? t('instruments.caption_playing'), empty = emptyProp ?? t('instruments.empty_playing');
-  const [saved] = useState(readInstrumentViewPreferences), [requestedMode,setRequestedMode] = useState<InstrumentMode>('auto'), [neckChoice,setNeckChoice] = useState<'guitar'|'bass'|null>(saved.neck), track = score.tracks[trackIndex], staff = track.staves[staffIndex];
+  const [saved] = useState(readInstrumentViewPreferences), [requestedMode,setRequestedMode] = useState(saved.mode), [neckChoice,setNeckChoice] = useState<'guitar'|'bass'|null>(saved.neck), track = score.tracks[trackIndex], staff = track.staves[staffIndex];
   const [expanded,setExpandedNow] = useState(saved.expanded), [leftHanded,setLeftHanded] = useState(saved.leftHanded), [noteNames,setNoteNamesNow] = useState<NoteNames>(saved.noteNames);
   // The native settings are read after the first paint; an open view then follows them.
-  useEffect(() => subscribeInstrumentViewPreferences(() => { const now = readInstrumentViewPreferences(); setLeftHanded(now.leftHanded); setNoteNamesNow(now.noteNames); setExpandedNow(now.expanded); setNeckChoice(now.neck); }), []);
+  useEffect(() => subscribeInstrumentViewPreferences(() => { const now = readInstrumentViewPreferences(); setLeftHanded(now.leftHanded); setNoteNamesNow(now.noteNames); setExpandedNow(now.expanded); setNeckChoice(now.neck); setRequestedMode(now.mode); }), []);
   // These are the user's own view options: each choice is kept for the next view and still applies here when storage refuses it.
   const handedness = (left: boolean) => { setLeftHanded(left); writeInstrumentViewPreferences({ leftHanded: left }); };
-  // The mode itself is per track (Auto follows the track), so only the neck it chose is kept.
-  const setMode = (value: InstrumentMode) => { setRequestedMode(value); const neckKind = value==='guitar'||value==='bass' ? value : undefined; if (neckKind) setNeckChoice(neckKind); if (neckKind) writeInstrumentViewPreferences({ neck: neckKind }); };
+  const setMode = (value: InstrumentMode) => {
+    setRequestedMode(value);
+    const neck = value==='guitar'||value==='bass' ? value : undefined;
+    if (neck) setNeckChoice(neck);
+    writeInstrumentViewPreferences(neck ? { mode: value, neck } : { mode: value });
+  };
   const setExpanded = (value: boolean) => { setExpandedNow(value); writeInstrumentViewPreferences({ expanded: value }); };
   const setNoteNames = (value: NoteNames) => { setNoteNamesNow(value); writeInstrumentViewPreferences({ noteNames: value }); };
   const automatic: Exclude<InstrumentMode,'auto'> = staff.isPercussion ? 'drums' : track.playbackInfo.program>=24 && track.playbackInfo.program<=31 ? 'guitar' : track.playbackInfo.program>=32 && track.playbackInfo.program<=39 ? 'bass' : 'keys';
-  // A percussion staff has no neck, so the combined view falls back to the drum kit.
-  const mode = lockedMode ?? (requestedMode==='auto' || requestedMode==='both' && staff.isPercussion ? automatic : requestedMode), neck = neckChoice ?? (automatic==='bass' ? 'bass' : 'guitar');
+  // Combined view on drums and a scale overlay on a pitched staff can temporarily use Auto.
+  const useAuto = requestedMode==='both' && staff.isPercussion || requestedMode==='drums' && !!scaleOverlay && !staff.isPercussion;
+  const selectedMode = useAuto ? 'auto' : requestedMode;
+  const mode = lockedMode ?? (selectedMode==='auto' ? automatic : selectedMode), neck = neckChoice ?? (automatic==='bass' ? 'bass' : 'guitar');
   // The combined view shows one staff on both instruments so they always agree.
   const entryTarget = entryProps_?.target ?? null, entryLive = !!entryProps_ && !!entryTarget && entryTarget.track===trackIndex && entryTarget.staff===staffIndex;
   const entryBeatNow = entryLive ? entryBeat(score, entryTarget) : null;
@@ -289,20 +335,31 @@ export function InstrumentView({score,track:trackIndex,staff:staffIndex,notes,ca
   const entryNow = entry && entryBeatNow ? entry.ctx.notes.map((note):ShownNote=>({id: note.id, key: note.key, source: {target: entry.ctx.target, string: note.string}, hit: note.articulation, held: !!entryBeatNow.notes[note.index]?.isTieDestination})) : null;
   const inView = (note: Pick<PlanNote,'source'>) => note.source.target.track===trackIndex && (mode!=='both' || note.source.target.staff===staffIndex);
   const active: readonly ShownNote[] = entryNow ?? (entry ? [] : [...notes.filter(inView).map((note):ShownNote=>({id:note.id,key:note.key,source:note.source,index:planNoteIndex(note.id)})),...(held??[]).filter(inView).map((note):ShownNote=>({...note,held:true}))]);
+  const drumNotes=mode==='drums'?active.map(note=>{
+    const at=note.source.target,beat=track.staves[at.staff]?.bars[at.bar]?.voices[at.voice]?.beats[at.beat];
+    const written=note.index===undefined?undefined:beat?.notes[note.index];
+    return {...note,hit:note.hit??(written?.isPercussion?written.percussionArticulation:null),writtenStart:beat?.displayStart};
+  }):[];
   const kindHint = !entry || entry.disabled ? null : staff.isPercussion && (mode==='keys'||mode==='both') ? t('instruments.cant_enter_keys_on_perc') : !staff.isPercussion && mode==='drums' ? t('instruments.cant_enter_drums_on_pitched') : null;
   const staves = useMemo(()=>mode==='both' ? [staff] : track.staves,[mode,staff,track]);
   const keyboardOnDrums = lockedMode==='keys' && staff.isPercussion;
+  const scale=staff.isPercussion?undefined:scaleOverlay;
   // A chip is named with its octave even when it shows the letter alone, so two notes of one letter stay two chips.
   const chips = new Map<string,string>();
-  for (const note of keyboardOnDrums ? [] : active) {
-    if (mode==='drums') { const name = note.hit!=null?ownerOf(track,note.hit)?.label??percussionName(note.key):percussionName(note.key); chips.set(name, name); continue; }
+  for (const note of keyboardOnDrums ? [] : mode==='drums'?drumNotes:active) {
+    if (mode==='drums') {
+      const piece = note.hit==null ? undefined : ownerOf(track,note.hit);
+      const name = entry ? piece?.label??percussionName(note.key) : writtenPercussionName(note.key,piece);
+      chips.set(name, name); continue;
+    }
     const tie = (value: string) => note.held ? t('instruments.note_tied',{note:value}) : value;
     chips.set(tie(formatPitch(note.key)), tie(noteLabel(note.key,noteNames)));
   }
   const hint = entry?.disabled ?? kindHint;
   return <div className="instrument-view" data-size={expanded?'expanded':'compact'}>
-    <div className="instrument-header"><h3>{track.name}<span> · {t(modeNames[mode])}</span></h3><div className="instrument-controls">{controls}{lockedMode ? null : <label>{t('instruments.view_mode')}<select value={requestedMode==='both'&&staff.isPercussion?'auto':requestedMode} onChange={event=>setMode(event.target.value as InstrumentMode)}><option value="auto">{t('instruments.mode_auto')}</option><option value="guitar">{t('instruments.mode_guitar')}</option><option value="bass">{t('instruments.mode_bass')}</option><option value="drums">{t('instruments.mode_drums')}</option><option value="keys">{t('instruments.mode_keys')}</option><option value="both" disabled={staff.isPercussion}>{t('instruments.mode_both')}</option></select></label>}{mode==='guitar'||mode==='bass'||mode==='both' ? <label className="instrument-check"><input type="checkbox" checked={leftHanded} onChange={event=>handedness(event.target.checked)}/>{t('instruments.left_handed')}</label> : null}{mode!=='drums' ? <label>{t('instruments.note_names')}<select value={noteNames} onChange={event=>setNoteNames(event.target.value as NoteNames)}><option value="octave">{t('instruments.note_names_octave')}</option><option value="letter">{t('instruments.note_names_letter')}</option></select></label> : null}<button type="button" aria-label={expanded?t('instruments.compact_view'):t('instruments.expand_view')} aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?t('instruments.compact'):t('instruments.expand')}</button></div></div>
-    {mode==='both' ? <><Fretboard staff={staff} notes={active} mode={neck} leftHanded={leftHanded} pick={picking} entry={entry}/><Keyboard staves={staves} notes={active} compact={!expanded} names={noteNames} pick={staff.isPercussion?null:picking} entry={entry}/></> : mode==='guitar'||mode==='bass' ? <Fretboard staff={staff} notes={active} mode={mode} leftHanded={leftHanded} pick={picking} entry={entry}/> : mode==='drums' ? <DrumKit notes={active} entry={entry}/> : keyboardOnDrums ? <p className="instrument-empty">{t('instruments.keyboard_percussion')}</p> : <Keyboard staves={staves} notes={active} compact={!expanded} names={noteNames} pick={staff.isPercussion?null:picking} entry={entry}/>}
+    <div className="instrument-header"><h3 ref={heading} tabIndex={-1}>{track.name}<span> · {t(modeNames[mode])}</span></h3><div className="instrument-controls">{controls}{lockedMode ? null : <label>{t('instruments.view_mode')}<select value={selectedMode} onChange={event=>setMode(event.target.value as InstrumentMode)}><option value="auto">{t('instruments.mode_auto')}</option><option value="guitar">{t('instruments.mode_guitar')}</option><option value="bass">{t('instruments.mode_bass')}</option><option value="drums">{t('instruments.mode_drums')}</option><option value="keys">{t('instruments.mode_keys')}</option><option value="both" disabled={staff.isPercussion}>{t('instruments.mode_both')}</option></select></label>}{mode==='guitar'||mode==='bass'||mode==='both' ? <label className="instrument-check"><input type="checkbox" checked={leftHanded} onChange={event=>handedness(event.target.checked)}/>{t('instruments.left_handed')}</label> : null}{mode!=='drums' ? <label>{t('instruments.note_names')}<select value={noteNames} onChange={event=>setNoteNames(event.target.value as NoteNames)}><option value="octave">{t('instruments.note_names_octave')}</option><option value="letter">{t('instruments.note_names_letter')}</option></select></label> : null}<button type="button" aria-label={expanded?t('instruments.compact_view'):t('instruments.expand_view')} aria-expanded={expanded} onClick={()=>setExpanded(!expanded)}>{expanded?t('instruments.compact'):t('instruments.expand')}</button></div></div>
+    {scale&&<div className="instrument-scale-controls" role="group" aria-label={t('scales.active_overlay',{scale:scale.label})}><span>{scale.label}</span>{onClearScale&&<button type="button" onClick={()=>{onClearScale();heading.current?.focus();}}>{t('scales.clear_overlay')}</button>}</div>}
+    {mode==='both' ? <><Fretboard staff={staff} notes={active} mode={neck} leftHanded={leftHanded} pick={picking} entry={entry} scale={scale}/><Keyboard staves={staves} notes={active} compact={!expanded} names={noteNames} pick={staff.isPercussion?null:picking} entry={entry} scale={scale}/></> : mode==='guitar'||mode==='bass' ? <Fretboard staff={staff} notes={active} mode={mode} leftHanded={leftHanded} pick={picking} entry={entry} scale={scale}/> : mode==='drums' ? <DrumKit track={track} notes={drumNotes} pick={staff.isPercussion?picking:null} entry={entry}/> : keyboardOnDrums ? <p className="instrument-empty">{t('instruments.keyboard_percussion')}</p> : <Keyboard staves={staves} notes={active} compact={!expanded} names={noteNames} pick={staff.isPercussion?null:picking} entry={entry} scale={scale}/>}
     {entry&&hint ? <p className="instrument-entry-hint" role="status">{hint}</p> : null}
     <div className="instrument-playing" role="group" aria-label={caption}>{chips.size ? [...chips].map(([name,text])=>text===name ? <span className="instrument-note" key={name}>{text}</span> : <span className="instrument-note" key={name}><span aria-hidden="true">{text}</span><span className="tp-sr">{name}</span></span>) : <span className="instrument-empty">{empty}</span>}</div>
   </div>;

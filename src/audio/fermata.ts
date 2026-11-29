@@ -1,4 +1,5 @@
 import { model } from '@coderline/alphatab';
+import { nativeRampTempo } from '../editor/tempo-automations';
 import { playbackBar } from './golpe';
 import type { PlanFermata, PlanTempo } from './types';
 
@@ -67,7 +68,7 @@ export function planFermatas(
   return result;
 }
 
-/** Combines authored tempos with fermata holds into a piecewise-constant effective tempo map. */
+/** Combines authored tempos with fermata holds, keeping both sides of each timing boundary. */
 export function effectiveTempos(
   tempos: readonly PlanTempo[],
   fermatas: readonly PlanFermata[] | undefined,
@@ -83,29 +84,72 @@ export function effectiveTempos(
   const out: PlanTempo[] = [];
   let tempoIndex = 0;
   let fermataIndex = 0;
-  for (const tick of sorted) {
+  const append = (tick: number, bpm: number, endBpm = bpm) => {
+    const previous = out.at(-1);
+    if (endBpm !== bpm) out.push({ tick, bpm, rampEndBpm: endBpm });
+    else if (!previous || previous.rampEndBpm !== undefined || previous.bpm !== bpm) out.push({ tick, bpm });
+  };
+  for (const [index, tick] of sorted.entries()) {
     while (tempoIndex + 1 < tempos.length && tempos[tempoIndex + 1].tick <= tick) tempoIndex++;
     while (fermataIndex < fermatas.length && fermatas[fermataIndex].endTick <= tick) fermataIndex++;
-    const authored = tempos[tempoIndex].bpm;
+    const tempo = tempos[tempoIndex], next = tempos[tempoIndex + 1];
     const active = fermataIndex < fermatas.length && fermatas[fermataIndex].startTick <= tick
       ? fermatas[fermataIndex]
       : undefined;
-    const bpm = active ? fermataEffectiveBpm(authored, active.length) : authored;
-    if (!out.length || out[out.length - 1].bpm !== bpm) {
-      out.push({ tick, bpm });
+    if (!next || tempo.rampEndBpm === undefined) {
+      append(tick, active ? fermataEffectiveBpm(tempo.bpm, active.length) : tempo.bpm);
+      continue;
     }
+    const endTick = sorted[index + 1], start = bpmInTempo(tempo, next, tick), end = bpmInTempo(tempo, next, endTick);
+    if (!active) {
+      append(tick, start, end);
+      continue;
+    }
+    // Near the fermata floor, the effective curve can have constant and progressive parts.
+    const factor = FERMATA_BASE_FACTOR - FERMATA_LENGTH_SLOPE * active.length;
+    const thresholds = [FERMATA_MIN_BPM, FERMATA_MIN_BPM / Math.max(0, factor)];
+    if (start > end) thresholds.reverse();
+    let pointTick = tick, pointBpm = fermataEffectiveBpm(start, active.length);
+    for (const threshold of thresholds) {
+      if (threshold <= Math.min(start, end) || threshold >= Math.max(start, end)) continue;
+      const fraction = (threshold - start) / (end - start) * ((threshold / 2 + start / 2) / (end / 2 + start / 2));
+      const at = tick + (endTick - tick) * fraction;
+      if (at <= pointTick || at >= endTick) continue;
+      const bpm = fermataEffectiveBpm(threshold, active.length);
+      append(pointTick, pointBpm, bpm);
+      pointTick = at;
+      pointBpm = bpm;
+    }
+    append(pointTick, pointBpm, fermataEffectiveBpm(end, active.length));
   }
   return out;
 }
 
-/** Integrates milliseconds from tick 0 to `tick` over a piecewise-constant `tempos` map. */
+export function bpmInTempo(tempo: PlanTempo, next: PlanTempo | undefined, tick: number): number {
+  if (!next || tempo.rampEndBpm === undefined) return tempo.bpm;
+  const fraction = Math.max(0, Math.min(1, (tick - tempo.tick) / (next.tick - tempo.tick)));
+  return nativeRampTempo(tempo.bpm, tempo.rampEndBpm, fraction);
+}
+
+export function tempoSegmentMs(tempo: PlanTempo, next: PlanTempo | undefined, tick: number): number {
+  const bpm = bpmInTempo(tempo, next, tick);
+  return (tick - tempo.tick) * 60000 / (960 * (tempo.bpm / 2 + bpm / 2));
+}
+
+export function tempoSegmentTick(tempo: PlanTempo, next: PlanTempo | undefined, elapsedMs: number): number {
+  if (!next || tempo.rampEndBpm === undefined || elapsedMs <= 0) return tempo.tick + elapsedMs * (tempo.bpm / 60000 * 960);
+  const fraction = elapsedMs / tempoSegmentMs(tempo, next, next.tick);
+  const bpm = (1 - fraction) * tempo.bpm + fraction * tempo.rampEndBpm;
+  return tempo.tick + elapsedMs * ((tempo.bpm / 2 + bpm / 2) / 60000 * 960);
+}
+
+/** Integrates milliseconds from tick 0, including the elapsed-time-linear ramps. */
 export function millisecondsAtTick(tick: number, tempos: readonly PlanTempo[]): number {
-  let seconds = 0, previous = 0, bpm = tempos[0].bpm;
-  for (const tempo of tempos) {
-    if (tempo.tick > tick) break;
-    seconds += (tempo.tick - previous) * 60 / (960 * bpm);
-    previous = tempo.tick;
-    bpm = tempo.bpm;
+  let milliseconds = 0;
+  for (const [index, tempo] of tempos.entries()) {
+    const next = tempos[index + 1];
+    if (!next || tick <= next.tick) return milliseconds + tempoSegmentMs(tempo, next, tick);
+    milliseconds += tempoSegmentMs(tempo, next, next.tick);
   }
-  return (seconds + (tick - previous) * 60 / (960 * bpm)) * 1000;
+  return milliseconds;
 }

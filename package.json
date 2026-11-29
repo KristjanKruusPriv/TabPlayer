@@ -5,6 +5,7 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "postinstall": "node scripts/patch-alphatab.mjs",
     "predev": "node scripts/copy-assets.mjs && node scripts/prepare-fonts.mjs && node scripts/prepare-audio.mjs && node scripts/prepare-library.mjs",
     "prebuild": "node scripts/copy-assets.mjs && node scripts/prepare-fonts.mjs && node scripts/prepare-audio.mjs && node scripts/prepare-library.mjs && node scripts/copy-notices.mjs",
     "pretest": "node scripts/fetch-fixtures.mjs",

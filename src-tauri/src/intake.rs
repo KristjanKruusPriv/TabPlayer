@@ -12,7 +12,7 @@ use std::{
     time::SystemTime,
 };
 
-const SCORE_LIMIT: u64 = 64 * 1024 * 1024;
+pub(crate) const SCORE_LIMIT: u64 = 64 * 1024 * 1024;
 /// Power Tab and TablEdit content (by signature, whatever the extension) is capped below the general score limit.
 const POWERTAB_LIMIT: u64 = 16 * 1024 * 1024;
 

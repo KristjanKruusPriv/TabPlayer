@@ -7,7 +7,8 @@ export type PracticeNotice = 'fixed_tempo_backing_range'|'key_shift_refused'|'pr
 export interface PlaybackState {ready:boolean;playing:boolean;time:number;endTime:number;measure:number;speed:number;metronome:boolean;practice:PracticeStatus;practicePending:boolean;/** True while the pending practice request only changes the key shift. */keyPending?:boolean;/** The key the player has asked for: the last step taken while a change was pending, else the pending key, else the acknowledged one. */keyTarget?:number;/** Counts changes of document. */documentSerial?:number;practiceNotice:PracticeNotice|null;loop:PracticeLoop|null;/** Why an edit ended the loop that was running, until the next edit or loop. */loopNotice:'cleared'|null;range:PlaybackSpan|null;error:string|null}
 export type Articulation = 'picked' | 'fingered' | 'muted' | 'dead' | 'ghost' | 'staccato' | 'legato' | 'tapped' | 'harmonic' | 'feedback' | 'slap' | 'pop';
 export interface PlanTrack { id: string; program: number; percussion: boolean }
-export interface PlanTempo { tick: number; bpm: number }
+/** A progressive mark reaches rampEndBpm immediately before the following tempo point. */
+export interface PlanTempo { tick: number; bpm: number; rampEndBpm?: number }
 export interface PlanFermata { startTick: number; endTick: number; length: number }
 export interface MeasureOccurrence { bar: number; occurrence: number; meterNumerator: number; meterDenominator: number; startTick: number; endTick: number; startMs: number; endMs: number; clickTicks?: number[] }
 export interface PitchPoint { tick: number; semitones: number }

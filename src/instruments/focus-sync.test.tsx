@@ -18,8 +18,9 @@ function guitar() {
 }
 function player() {
   let state = { ready: true, error: null };
-  const listeners = new Set<() => void>(), activeNotes = vi.fn(() => []);
-  return { activeNotes, tick: () => { state = { ready: true, error: null }; listeners.forEach(listener => listener()); }, api: { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, getState: () => state, activeNotes, scheduledNotes: () => ({ notes: [], beats: [], tick: null, counting: false, loop: null, range: null }) } as never };
+  const listeners = new Set<() => void>();
+  const scheduledNotes = vi.fn(() => ({ notes: [], beats: [], tick: null, counting: false, loop: null, range: null }));
+  return { scheduledNotes, tick: () => { state = { ready: true, error: null }; listeners.forEach(listener => listener()); }, api: { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, getState: () => state, activeNotes: () => [], scheduledNotes } as never };
 }
 
 it('keeps every open instrument view on the same Show choice, whoever changes it, and adds no renders per playback tick', () => {
@@ -34,7 +35,7 @@ it('keeps every open instrument view on the same Show choice, whoever changes it
   expect(selects().map(select => select.value)).toEqual(['next', 'next']);
   expect(currentInstrumentFocus()).toBe('next');
   // A playback tick renders each view once, as before.
-  const before = p.activeNotes.mock.calls.length;
+  const before = p.scheduledNotes.mock.calls.length;
   act(() => p.tick());
-  expect(p.activeNotes.mock.calls.length - before).toBe(2);
+  expect(p.scheduledNotes.mock.calls.length - before).toBe(2);
 });
