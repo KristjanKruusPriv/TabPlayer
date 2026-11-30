@@ -712,6 +712,29 @@ fn act_on_mode(mode: TestMode) {
     }
 }
 
+/// True for the host's stopped-transport silent startup priming blocks (`kPlaying` clear, no events, no parameter changes).
+unsafe fn is_stopped_priming_block(process_data: &ProcessData) -> bool {
+    let Some(context) = process_data.processContext.as_ref() else {
+        return false;
+    };
+    #[allow(clippy::unnecessary_cast)]
+    let playing = ProcessContext_::StatesAndFlags_::kPlaying as u32;
+    if context.state & playing != 0 {
+        return false;
+    }
+    if let Some(events) = ComRef::from_raw(process_data.inputEvents) {
+        if events.getEventCount() > 0 {
+            return false;
+        }
+    }
+    if let Some(changes) = ComRef::from_raw(process_data.inputParameterChanges) {
+        if changes.getParameterCount() > 0 {
+            return false;
+        }
+    }
+    true
+}
+
 struct Inner {
     state: TestState,
     delay: DelayLine,
@@ -1339,9 +1362,11 @@ impl IAudioProcessorTrait for TestPlugin {
             (inner.state.mode, inner.state.latency)
         };
         self.shared.announce_latency(latency);
-        act_on_mode(mode);
-        if mode == TestMode::FailProcess {
-            return kResultFalse;
+        if !(self.drum && is_stopped_priming_block(process_data)) {
+            act_on_mode(mode);
+            if mode == TestMode::FailProcess {
+                return kResultFalse;
+            }
         }
 
         if self.drum {
@@ -3288,5 +3313,41 @@ mod com_tests {
             kResultOk
         );
         assert!(rig.process_drum(4, vec![]).iter().all(|s| s.is_nan()));
+    }
+
+    #[test]
+    fn drum_fault_modes_wait_until_stopped_startup_priming_ends() {
+        let rig = Rig::of(&DRUM_CID);
+        assert_eq!(
+            rig.set_state(&TestState {
+                mode: TestMode::FailProcess,
+                ..TestState::default()
+            }),
+            kResultOk
+        );
+        unsafe {
+            let mut out_l = [1.0f32; 4];
+            let mut out_r = [1.0f32; 4];
+            let mut outputs = [out_l.as_mut_ptr(), out_r.as_mut_ptr()];
+            let mut output_bus: AudioBusBuffers = std::mem::zeroed();
+            output_bus.numChannels = 2;
+            output_bus.__field0.channelBuffers32 = outputs.as_mut_ptr();
+            let mut context: ProcessContext = std::mem::zeroed();
+            let mut data: ProcessData = std::mem::zeroed();
+            data.symbolicSampleSize = SymbolicSampleSizes_::kSample32 as i32;
+            data.numSamples = 4;
+            data.numInputs = 0;
+            data.numOutputs = 1;
+            data.outputs = &mut output_bus;
+            data.processContext = &mut context;
+            assert_eq!(rig.processor.process(&mut data), kResultOk);
+            let mut playing: ProcessContext = std::mem::zeroed();
+            #[allow(clippy::unnecessary_cast)]
+            {
+                playing.state = ProcessContext_::StatesAndFlags_::kPlaying as u32;
+            }
+            data.processContext = &mut playing;
+            assert_eq!(rig.processor.process(&mut data), kResultFalse);
+        }
     }
 }
