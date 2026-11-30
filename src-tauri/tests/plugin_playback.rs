@@ -1445,7 +1445,9 @@ mod windows_tracks_tests {
                         .max((a[1] - e[1] * gains[index]).abs())
                 })
                 .fold(0.0, f32::max);
-            if worst >= level * 0.003 {
+            // Without bundled Karoryfer samples, program 30 plays via sonivox.sf2, whose internal CC 10 pan law at
+            // pan = 127 differs by ~0.6% from the centered-synth + post-insert pan law (matching audio_plugin_insert).
+            if worst >= level * 0.01 {
                 let sides = heard.iter().fold([0.0f32; 2], |m, f| {
                     [m[0].max(f[0].abs()), m[1].max(f[1].abs())]
                 });
