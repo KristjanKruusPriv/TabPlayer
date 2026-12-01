@@ -116,7 +116,7 @@ it('shows score only when a template baseline removed original embedded backing'
 const activeController=()=>testWorkspace.getState().documents.find(entry=>entry.id===testWorkspace.getState().active.documentId)!.controller;
 /** The protection the next document set up starts with; the fake bridge keeps its own state from there. */
 const startingProtection:{value:Protection|undefined}={value:undefined};
-async function setup(initial=blankProject(),openProject?:Project,options:{width?:number;session?:WorkspaceSession;workspaceHeight?:number;instrumentVisible?:boolean;view?:Partial<import('./workspace/types').DocumentViewState>}={}) {
+async function setup(initial=blankProject(),openProject?:Project,options:{width?:number;session?:WorkspaceSession;workspaceHeight?:number;instrumentVisible?:boolean;onQuit?:()=>void;view?:Partial<import('./workspace/types').DocumentViewState>}={}) {
   Object.defineProperty(window,'innerWidth',{configurable:true,writable:true,value:options.width??1280});
   vi.stubGlobal('ResizeObserver',class {
     constructor(private callback:ResizeObserverCallback){}
@@ -143,7 +143,7 @@ async function setup(initial=blankProject(),openProject?:Project,options:{width?
   const stage=(project:Project,path:string|null,token:string)=>{const candidate={project,path,token};staged.set(token,candidate);return candidate;};
   activate(add(initial));
   const bridge:NativeWorkspaceBridge={snapshot:async()=>snapshot(),readDocument:async()=>openProject?{kind:'candidate',candidate:stage(openProject,'saved.tabplayer','opened-document')}:null,createBlankDocument:async()=>stage(blankProject(),null,'new-document'),cancelDocument:async token=>staged.delete(token),addDocument:async token=>{const candidate=staged.get(token);if(!candidate)throw new Error('Missing document candidate');staged.delete(token);return activate(add(candidate.project,candidate.path));},activateDocument:async id=>activate(id),closeDocuments:async decisions=>{const order=[...records.keys()],index=order.indexOf(active.documentId);for(const decision of decisions)records.delete(decision.documentId);if(!records.size)add(blankProject());return records.has(active.documentId)?snapshot():activate([...records.keys()][Math.min(index,records.size-1)]);}};
-  testWorkspace=await WorkspaceController.create(bridge);if(options.instrumentVisible||options.view){const entry=testWorkspace.getState().documents[0];testWorkspace.setView(entry.id,{...entry.view,...options.view,...options.instrumentVisible?{instrumentVisible:true}:{}});}const controller=activeController();appRender=render(<WorkspaceApp workspace={testWorkspace} session={options.session}/>);return controller;
+  testWorkspace=await WorkspaceController.create(bridge);if(options.instrumentVisible||options.view){const entry=testWorkspace.getState().documents[0];testWorkspace.setView(entry.id,{...entry.view,...options.view,...options.instrumentVisible?{instrumentVisible:true}:{}});}const controller=activeController();appRender=render(<WorkspaceApp workspace={testWorkspace} session={options.session} onQuit={options.onQuit}/>);return controller;
 }
 const dockButton=(name:string)=>within(document.querySelector<HTMLElement>('.workstation-dock')!).getByRole('button',{name,hidden:true});
 const scoreTabs=()=>within(screen.getByRole('tablist',{name:'Open scores'}));
@@ -5004,4 +5004,45 @@ describe('F1 over the import, export and batch dialogs',()=>{
     fireEvent.keyDown(document.activeElement!,{key:'Escape'});
     await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Batch convert scores'})).not.toBeInTheDocument());
   });
+});
+
+it('File menu renders grouped GP8 commands, Print, Stylesheet, Preferences, Quit and Ctrl+P',async()=>{
+  const onQuit=vi.fn();
+  await setup(undefined,undefined,{onQuit});
+  const inspector=document.querySelector<HTMLElement>('.workstation-inspector')!;
+  if(!inspector.hidden)fireEvent.click(screen.getByRole('button',{name:'Toggle inspector'}));
+  expect(inspector.hidden).toBe(true);
+  const file=openCommand('File');
+  expect(file.querySelectorAll('hr').length).toBeGreaterThanOrEqual(5);
+
+  fireEvent.click(within(file).getByRole('button',{name:'Print…'}));
+  let exportDialog=screen.getByRole('dialog',{name:'Export score'});
+  expect(within(exportDialog).getByLabelText('Export format')).toHaveValue('print');
+  fireEvent.keyDown(exportDialog,{key:'Escape'});
+  await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Export score'})).not.toBeInTheDocument());
+
+  const scoreWorkspace=screen.getByRole('region',{name:'Score workspace'});
+  fireEvent.keyDown(scoreWorkspace,{key:'p',ctrlKey:true});
+  exportDialog=screen.getByRole('dialog',{name:'Export score'});
+  expect(within(exportDialog).getByLabelText('Export format')).toHaveValue('print');
+  fireEvent.keyDown(exportDialog,{key:'Escape'});
+  await waitFor(()=>expect(screen.queryByRole('dialog',{name:'Export score'})).not.toBeInTheDocument());
+
+  fireEvent.keyDown(scoreWorkspace,{key:'P',ctrlKey:true,shiftKey:true});
+  const palette=screen.getByRole('dialog',{name:'Commands'});
+  fireEvent.keyDown(palette,{key:'Escape'});
+
+  openCommand('File');
+  fireEvent.click(within(file).getByRole('button',{name:'Stylesheet…'}));
+  const styleDialog=screen.getByRole('dialog',{name:'Score style'});
+  fireEvent.keyDown(styleDialog,{key:'Escape'});
+
+  openCommand('File');
+  fireEvent.click(within(file).getByRole('button',{name:'Preferences'}));
+  const prefsDialog=screen.getByRole('dialog',{name:'Preferences'});
+  closePreferences(prefsDialog);
+
+  openCommand('File');
+  fireEvent.click(within(file).getByRole('button',{name:'Quit'}));
+  expect(onQuit).toHaveBeenCalledOnce();
 });

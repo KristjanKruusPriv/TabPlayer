@@ -40,10 +40,13 @@ body { overflow:hidden; }
 .toolbar :is(.command-menu,.keyboard-help)>summary::-webkit-details-marker { display:none; }
 .toolbar :is(.command-menu,.keyboard-help)[open]>summary { background:var(--ws-raised); border-color:var(--ws-border); }
 .command-menu>section { position:absolute; top:32px; left:0; z-index:15; width:248px; max-height:calc(100dvh - 60px); overflow:auto; padding:6px; background:var(--ws-panel); border:1px solid var(--ws-border); border-radius:var(--tp-radius-m); box-shadow:var(--tp-shadow-float); }
-.command-menu>section>button { display:block; width:100%; text-align:left; margin:0; border-color:transparent; background:transparent; }
-.command-menu>section>button:hover:enabled { background:var(--ws-raised); }
-.command-menu .check { min-height:28px; padding:4px; white-space:normal; }
-.command-menu .session-options { border-top:1px solid var(--ws-border); margin-top:6px; padding-top:6px; }
+.command-menu>section section:not(.session-options) { margin:0; padding:0; border:0; background:transparent; }
+.command-menu>section button { display:block; width:100%; text-align:left; margin:0; border-style:solid; border-color:transparent; background:transparent; }
+.command-menu>section button:hover:enabled { border-color:transparent; background:var(--ws-raised); }
+.command-menu>section button:disabled,.command-menu>section button[aria-disabled=true],.command-menu>section button.is-disabled,.command-menu>section button:is(:disabled,[aria-disabled=true],.is-disabled):hover { border-style:solid; border-color:transparent; background:transparent; color:var(--ws-muted); cursor:default; }
+.command-menu>section hr { border:0; border-top:1px solid var(--ws-border); margin:4px 0; }
+.command-menu .check { min-height:28px; margin:0; padding:4px 10px; white-space:normal; }
+.command-menu .session-options { border-top:1px solid var(--ws-border); margin-top:4px; padding-top:4px; }
 .keyboard-help>section { top:42px; left:auto; right:10px; padding:16px; background:var(--ws-panel); border-color:var(--ws-border); border-radius:var(--tp-radius-m); color:var(--ws-text); }
 .keyboard-help :is(h2,dt) { color:var(--ws-text); letter-spacing:normal; text-transform:none; }
 .keyboard-help :is(dd,p) { color:var(--ws-muted); }

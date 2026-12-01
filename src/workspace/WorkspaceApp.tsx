@@ -45,7 +45,7 @@ function RecoveryFeedback({session,workspace}:{session:WorkspaceSession;workspac
 }
 const noLibrarySubscribe=()=>()=>{};
 const noLibraryState:WorkspaceLibraryState={open:false,welcome:false,error:null,closeReason:null};
-export function WorkspaceApp({workspace,session,library}:{workspace:WorkspaceController;session?:WorkspaceSession;library?:WorkspaceLibrary}) {
+export function WorkspaceApp({workspace,session,library,onQuit}:{workspace:WorkspaceController;session?:WorkspaceSession;library?:WorkspaceLibrary;onQuit?:()=>void}) {
   const { t } = useI18n();
   const state=useSyncExternalStore(workspace.subscribe,workspace.getState);
   const libraryState=useSyncExternalStore(library?.subscribe??noLibrarySubscribe,library?.getState??(()=>noLibraryState));
@@ -100,17 +100,27 @@ export function WorkspaceApp({workspace,session,library}:{workspace:WorkspaceCon
     if(!library)return;const opener=libraryInvoker.current??button;libraryInvoker.current=null;
     const disclosure=opener.closest('details');if(disclosure)disclosure.open=true;opener.focus();library.show(section,opener);
   }
-  const libraryMenu=library&&<section aria-label={t('library.menu_section')}>
-    {([['recent',t('library.menu_library')],['recent',t('library.menu_recent')],['templates',t('library.menu_templates')],['examples',t('library.menu_examples')],['templates',t('library.menu_save_template')]] as const).map(([section,label])=><button key={label} data-library-section={section} disabled={state.busy||!!session?.pending} onClick={event=>showLibrary(section,event.currentTarget)}>{label}</button>)}
-    <button disabled={state.busy||!!session?.pending||!active.controller.getState().snapshot.path} onClick={()=>run(library.reveal())}>{t('library.open_containing_folder')}</button>
+  const libraryButton=(section:LibrarySection,label:string,shortcut?:string)=>(
+    <button key={label} data-library-section={section} aria-keyshortcuts={shortcut?'Control+B Meta+B':undefined} disabled={state.busy||!!session?.pending} onClick={event=>showLibrary(section,event.currentTarget)}>{label}{shortcut&&<kbd aria-hidden="true">{shortcut}</kbd>}</button>
+  );
+  const libraryOpenMenu=library&&<section aria-label={t('library.menu_section')}>
+    {libraryButton('templates',t('library.menu_templates'))}
+    {libraryButton('recent',t('library.menu_recent'))}
+    {libraryButton('examples',t('library.menu_examples'))}
+    {libraryButton('recent',t('library.menu_library'),'Ctrl+B')}
   </section>;
+  const libraryFileMenu=library&&<>
+    {libraryButton('templates',t('library.menu_save_template'))}
+    <button disabled={state.busy||!!session?.pending||!active.controller.getState().snapshot.path} onClick={()=>run(library.reveal())}>{t('library.open_containing_folder')}</button>
+  </>;
   function keys(event:KeyboardEvent) {
     const target=event.target;
     if(!(event.ctrlKey||event.metaKey)||event.altKey||!(target instanceof Element)||target.closest('input,select,textarea,[contenteditable="true"],[role="dialog"]'))return;
-    const key=event.key.toLowerCase();if(key!=='w'&&key!=='tab')return;
+    const key=event.key.toLowerCase();if(key!=='w'&&key!=='tab'&&!(key==='b'&&!event.shiftKey&&library))return;
     event.preventDefault();event.stopPropagation();
     if(state.busy||event.repeat)return;
-    if(key==='w')run(onClose());
+    if(key==='w')run(event.shiftKey?onCloseAll():onClose());
+    else if(key==='b'){if(!session?.pending)library!.show('recent',target instanceof HTMLElement?target:null);}
     else {const index=state.documents.indexOf(active),next=(index+(event.shiftKey?-1:1)+state.documents.length)%state.documents.length;run(perform(()=>workspace.activate(state.documents[next].id)));}
   }
   const tabs=state.documents.map(entry=>{const value=entry.controller.getState();return {id:entry.id,title:value.score.title,path:value.snapshot.path,dirty:value.snapshot.dirty,locked:value.snapshot.project.lock?.kind==='finalized'};});
@@ -126,8 +136,8 @@ export function WorkspaceApp({workspace,session,library}:{workspace:WorkspaceCon
     onKeyDownCapture={keys} onFocusCapture={event=>{tabFocus.current=event.target instanceof Element&&!!event.target.closest('.document-tabs-strip');}}>
     <App key={activationId} controller={active.controller} audioBridge={audio} waveformBridge={waveform} exportBridge={exports} documentBridge={documentBridge}
       documentView={active.view} onViewChange={onViewChange} clipboard={workspace.clipboard} workspaceBusy={state.busy} workspaceError={state.error} playbackResumeEpoch={state.playbackResumeEpoch}
-      beginEditorOperation={beginEditorOperation} onNew={onNew} onOpen={onOpen} onImportConverted={onImportConverted} onClose={onClose} onCloseAll={onCloseAll}
-      sessionMenu={sessionMenu} libraryMenu={libraryMenu} onFileCommandCapture={captureLibraryInvoker} recoveryStatus={<>{recoveryStatus}{libraryState.error&&<p className="session-error" role="alert">{libraryState.error}</p>}</>}
+      beginEditorOperation={beginEditorOperation} onNew={onNew} onOpen={onOpen} onImportConverted={onImportConverted} onClose={onClose} onCloseAll={onCloseAll} onQuit={onQuit}
+      sessionMenu={sessionMenu} libraryOpenMenu={libraryOpenMenu} libraryFileMenu={libraryFileMenu} onFileCommandCapture={captureLibraryInvoker} recoveryStatus={<>{recoveryStatus}{libraryState.error&&<p className="session-error" role="alert">{libraryState.error}</p>}</>}
       documentTabs={<DocumentTabs tabs={tabs} activeId={documentId} disabled={state.busy} onActivate={id=>run(perform(()=>workspace.activate(id)))} onClose={id=>run(perform(()=>workspace.close(id)))} onCloseAll={()=>run(onCloseAll())} onNew={()=>run(onNew())}/>}/>
     {library&&libraryState.open&&<LibraryDialog controller={library.controller} welcome={libraryState.welcome} onClose={()=>library.close()}/>}
     {asking&&<OpenPasswordDialog fileName={asking.locked.fileName} onTry={async password=>{await asking.tryPassword(password);settle(true);}} onCancel={()=>settle(false)}/>}

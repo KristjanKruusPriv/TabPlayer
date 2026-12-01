@@ -75,7 +75,7 @@ function retainLibraryListener(unlisten:()=>void){if(destroyed)void Promise.reso
 function renderWorkspace() {
   if(!workspace||destroyed)return;
   publishStatus();workspaceShown=true;
-  root.render(<WorkspaceApp workspace={workspace} library={library} session={{preferences,status:shownStatus,statusSource,error:sessionError,issues,pending,
+  root.render(<WorkspaceApp workspace={workspace} library={library} onQuit={()=>{void getCurrentWindow().close();}} session={{preferences,status:shownStatus,statusSource,error:sessionError,issues,pending,
     onPreferencesChange:value=>{void changePreference(value);},onRetry:()=>{void retry();}}}/>);
 }
 function renderPreview() {

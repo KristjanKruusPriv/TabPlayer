@@ -182,12 +182,12 @@ export interface AppProps {
   documentBridge:Pick<NativeBridge,'confirmExport'|'exportGp'|'readBackingAsset'|'copyMidiFile'|'readMidiClipboard'|'clipboardSequence'|'readClipboardText'|'writeClipboardText'|'guitarProCopySequence'|'readGuitarProPhrase'|'copyToGuitarPro'|'readGuitarProTempo'|'chooseGuitarProSourceLayout'>;
   documentView:DocumentViewState;onViewChange:(view:DocumentViewState)=>void;clipboard:ClipboardStore;
   workspaceBusy:boolean;workspaceError:string|null;beginEditorOperation:()=>()=>void;
-  onNew:()=>Promise<boolean>;onOpen:()=>Promise<boolean>;onImportConverted?:(name:string,bytes:Uint8Array)=>Promise<boolean>;onClose:()=>Promise<boolean>;onCloseAll:()=>Promise<boolean>;
+  onNew:()=>Promise<boolean>;onOpen:()=>Promise<boolean>;onImportConverted?:(name:string,bytes:Uint8Array)=>Promise<boolean>;onClose:()=>Promise<boolean>;onCloseAll:()=>Promise<boolean>;onQuit?:()=>void;
   documentTabs:ReactNode;
-  sessionMenu?:ReactNode;libraryMenu?:ReactNode;onFileCommandCapture?:(element:HTMLElement)=>void;recoveryStatus?:ReactNode;playbackResumeEpoch?:number;
+  sessionMenu?:ReactNode;libraryMenu?:ReactNode;libraryOpenMenu?:ReactNode;libraryFileMenu?:ReactNode;onFileCommandCapture?:(element:HTMLElement)=>void;recoveryStatus?:ReactNode;playbackResumeEpoch?:number;
 }
 
-export function App({controller,audioBridge,waveformBridge,exportBridge,documentBridge,documentView,onViewChange,clipboard,workspaceBusy,workspaceError,beginEditorOperation,onNew,onOpen,onImportConverted,onClose,onCloseAll,documentTabs,sessionMenu,libraryMenu,onFileCommandCapture,recoveryStatus,playbackResumeEpoch=0}:AppProps) {
+export function App({controller,audioBridge,waveformBridge,exportBridge,documentBridge,documentView,onViewChange,clipboard,workspaceBusy,workspaceError,beginEditorOperation,onNew,onOpen,onImportConverted,onClose,onCloseAll,onQuit,documentTabs,sessionMenu,libraryMenu,libraryOpenMenu,libraryFileMenu,onFileCommandCapture,recoveryStatus,playbackResumeEpoch=0}:AppProps) {
   const { t, lang, preference, setPreference } = useI18n();
   const state=useSyncExternalStore(controller.subscribe,controller.getState);
   const controlsBusy=state.busy||workspaceBusy;
@@ -731,12 +731,12 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
     else if(action.name==='save'||action.name==='saveAs')act(controller.save(action.name==='saveAs'));
     else openModal('export');
   };
-  const [exportOpen,setExportOpen]=useState(false),[exportError,setExportError]=useState<string|null>(null),[exportLaunching,setExportLaunching]=useState(false);const exportCancelled=useRef(false),exportRunning=useRef<Promise<void>|null>(null),modalRelease=useRef<(()=>void)|null>(null);
+  const [exportOpen,setExportOpen]=useState(false),[exportFormat,setExportFormat]=useState<ExportOptions['format']>('gp'),[styleOpen,setStyleOpen]=useState(false),[exportError,setExportError]=useState<string|null>(null),[exportLaunching,setExportLaunching]=useState(false);const exportCancelled=useRef(false),exportRunning=useRef<Promise<void>|null>(null),modalRelease=useRef<(()=>void)|null>(null);
   useEffect(()=>()=>{modalRelease.current?.();},[]);
   const closeModal=()=>{setExportOpen(false);setHarmonyOpen(false);setScaleOpen(false);modalRelease.current?.();modalRelease.current=null;};
-  const openModal=(kind:'export'|'harmony'|'scale')=>{
+  const openModal=(kind:'export'|'harmony'|'scale',format:ExportOptions['format']='gp')=>{
     if(controlsBusy)return;
-    try {modalRelease.current=beginEditorOperation();if(kind==='export'){setExportError(null);setExportOpen(true);}else if(kind==='harmony'){setLibraryLoading(true);setHarmonyOpen(true);}else setScaleOpen(true);}
+    try {modalRelease.current=beginEditorOperation();if(kind==='export'){setExportError(null);setExportFormat(format);setExportOpen(true);}else if(kind==='harmony'){setLibraryLoading(true);setHarmonyOpen(true);}else setScaleOpen(true);}
     catch(error){setClipboardError(error instanceof Error?error.message:String(error));}
   };
   const directExport=()=>{act((async()=>{const release=beginEditorOperation();try{await controller.export();}finally{release();}})());};
@@ -1549,12 +1549,13 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       if(view==='score'&&['F3','F7','F8'].includes(event.key)&&focused?.closest('.workstation-dock'))focusScore();
       return;
     }
-    if((event.ctrlKey||event.metaKey)&&!event.altKey&&['n','o','s','z','y'].includes(key)){
+    if((event.ctrlKey||event.metaKey)&&!event.altKey&&(['n','o','s','z','y'].includes(key)||key==='p'&&!event.shiftKey)){
       event.preventDefault();if(key==='z'||key==='y')clearEntryQueue();
       if(controlsBusy||event.repeat)return;
       if(key==='n')documentAction(onNew());
       else if(key==='o')documentAction(onOpen());
       else if(key==='s')act(controller.save(event.shiftKey));
+      else if(key==='p'){if(!exports.busy)openModal('export','print');}
       else if(key==='y'||key==='z'&&event.shiftKey){if(state.snapshot.canRedo&&!editLocked)change(controller.redo());}
       else if(state.snapshot.canUndo&&!editLocked)change(undoEdit());
       return;
@@ -1612,20 +1613,33 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
   return <div ref={shell} className="app-shell" lang={lang} aria-busy={controlsBusy} data-narrow={narrow} data-compact-height={compactHeight} onContextMenu={event=>{if(!isEditableContextTarget(event.target)){event.preventDefault();setContextMenu(null);}}} onKeyDown={selectionKeys} onKeyUp={spaceKeyUp} onClickCapture={event=>{if(playPending.current&&event.target instanceof Element&&event.target.closest('.transport-stopbutton'))clearPlayPending();}}>
     <header ref={commandBar} className="toolbar gp-menubar" onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();closeCommands(true);}}} onClickCapture={event=>{if(!(event.target instanceof Element))return;if(event.target instanceof HTMLElement)onFileCommandCapture?.(event.target);const disclosure=event.target.closest('summary')?.parentElement;if(disclosure instanceof HTMLDetailsElement)commandBar.current?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(other=>{if(other!==disclosure&&!other.contains(disclosure)&&!disclosure.contains(other))other.open=false;});else if(event.target.closest('button')&&!event.target.closest('[data-menu-keep]'))closeCommands(true);}}><nav className="gp-menus" aria-label={t('menu.file_and_history')}><span className="gp-brand"><MarkGlyph/><h1 className="tp-sr">TabPlayer</h1></span>
       <details className="command-menu" onToggle={event=>commandToggle(event.currentTarget)}><summary>{t('menu.file')}</summary><section aria-label={t('menu.file_commands')}>
-      <button disabled={controlsBusy} onClick={()=>documentAction(onNew())}>{t('action.new')}</button>
-      <button disabled={controlsBusy} onClick={()=>documentAction(onOpen())}>{t('action.open')}</button>
+      <button disabled={controlsBusy} aria-keyshortcuts="Control+N Meta+N" onClick={()=>documentAction(onNew())}>{t('action.new')}<kbd aria-hidden="true">Ctrl+N</kbd></button>
+      <button disabled={controlsBusy} aria-keyshortcuts="Control+O Meta+O" onClick={()=>documentAction(onOpen())}>{t('action.open')}<kbd aria-hidden="true">Ctrl+O</kbd></button>
+      {libraryOpenMenu??libraryMenu}
+      <hr/>
+      <button disabled={controlsBusy} aria-keyshortcuts="Control+W Meta+W" onClick={()=>documentAction(onClose())}>{t('action.close_score')}<kbd aria-hidden="true">Ctrl+W</kbd></button>
+      <button disabled={controlsBusy} aria-keyshortcuts="Control+Shift+W Meta+Shift+W" onClick={()=>documentAction(onCloseAll())}>{t('action.close_all_scores')}<kbd aria-hidden="true">Ctrl+Shift+W</kbd></button>
+      <button disabled={controlsBusy} aria-keyshortcuts="Control+S Meta+S" onClick={()=>act(controller.save())}>{t('action.save')}<kbd aria-hidden="true">Ctrl+S</kbd></button>
+      <button disabled={controlsBusy} aria-keyshortcuts="Control+Shift+S Meta+Shift+S" onClick={()=>act(controller.save(true))}>{t('action.save_as')}<kbd aria-hidden="true">Ctrl+Shift+S</kbd></button>
+      {libraryFileMenu}
+      <hr/>
       {onImportConverted&&<button disabled={controlsBusy} onClick={openAscii}>{t('action.import_ascii')}</button>}
       {onImportConverted&&<button disabled={controlsBusy} onClick={openMidi}>{t('action.import_midi')}</button>}
       {onImportConverted&&<button disabled={controlsBusy} onClick={openDi}>{t('action.import_di_guitar')}</button>}
+      <button disabled={controlsBusy||exports.busy} onClick={()=>openModal('export')}>{t('action.export_score')}</button>
+      <button disabled={controlsBusy||exports.busy} onClick={directExport}>{t('action.export_gp')}</button>
       <button disabled={controlsBusy} onClick={openBatch}>{t('action.batch_convert')}</button>
-      <button disabled={controlsBusy} onClick={()=>act(controller.save())}>{t('action.save')}</button>
-      <button disabled={controlsBusy} onClick={()=>act(controller.save(true))}>{t('action.save_as')}</button>
-      <button disabled={controlsBusy} onClick={()=>documentAction(onClose())}>{t('action.close_score')}</button>
-      <button disabled={controlsBusy} onClick={()=>documentAction(onCloseAll())}>{t('action.close_all_scores')}</button>
+      <hr/>
+      <button disabled={controlsBusy||exports.busy} aria-keyshortcuts="Control+P Meta+P" onClick={()=>openModal('export','print')}>{t('action.print')}<kbd aria-hidden="true">Ctrl+P</kbd></button>
+      <hr/>
       {finalized?<button disabled={controlsBusy||passwordLocked} onClick={()=>act(controller.setLock(null))}>{t('action.unfinalize_document')}</button>:<button disabled={controlsBusy||passwordLocked} onClick={()=>act(controller.setLock({kind:'finalized'}))}>{t('action.finalize_document')}</button>}
       <button {...busyGuard({busy:controlsBusy,onClick:()=>openProtection('manage')})}>{t('menu.password_protection')}</button>
-      <button disabled={controlsBusy||exports.busy} onClick={()=>openModal('export')}>{t('action.export_score')}</button><button disabled={controlsBusy||exports.busy} onClick={directExport}>{t('action.export_gp')}</button>
-      {libraryMenu}{sessionMenu}</section></details>
+      <button type="button" aria-haspopup="dialog" {...busyGuard({busy:controlsBusy,onClick:()=>setStyleOpen(true)})}>{t('menu.stylesheet')}</button>
+      <hr/>
+      <button type="button" aria-haspopup="dialog" aria-keyshortcuts="Control+, Meta+," onClick={()=>setPreferencesOpen(true)}>{t('preferences.title')}<kbd aria-hidden="true">Ctrl+,</kbd></button>
+      {sessionMenu}
+      {onQuit&&<><hr/><button type="button" aria-keyshortcuts="Alt+F4" onClick={onQuit}>{t('action.quit')}<kbd aria-hidden="true">Alt+F4</kbd></button></>}
+      </section></details>
       <details className="command-menu" onToggle={event=>commandToggle(event.currentTarget)}><summary>{t('menu.edit')}</summary><section aria-label={t('menu.edit')}>
         <button type="button" {...busyGuard({busy:editBusy,disabled:!state.snapshot.canUndo,onClick:()=>{change(undoEdit());}})}>{t('menu.undo')}</button>
         <button type="button" {...busyGuard({busy:editBusy,disabled:!state.snapshot.canRedo,onClick:()=>{change(controller.redo());}})}>{t('menu.redo')}</button>
@@ -1763,7 +1777,7 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
       <div ref={inspectorPane} className="workstation-inspector" hidden={!inspectorShown}>
       <div className="inspector-tabs" role="tablist" aria-label={t('inspector.tabs')} onKeyDown={event=>{const order:InspectorTab[]=['song','track'];const step=event.key==='ArrowRight'?1:event.key==='ArrowLeft'?-1:0;if(!step)return;event.preventDefault();const next=order[(order.indexOf(inspectorTab)+step+order.length)%order.length];setInspectorTab(next);requestPaneFocus(next);}}><button type="button" role="tab" id={`inspector-tab-song`} aria-controls={`inspector-panel-song`} data-inspector-tab="song" aria-selected={inspectorTab==='song'} tabIndex={inspectorTab==='song'?0:-1} onClick={()=>setInspectorTab('song')}>{t('inspector.song')}</button><button type="button" role="tab" id={`inspector-tab-track`} aria-controls={`inspector-panel-track`} data-inspector-tab="track" aria-selected={inspectorTab==='track'} tabIndex={inspectorTab==='track'?0:-1} onClick={()=>setInspectorTab('track')}>{t('inspector.track')}</button></div>
       <div className="inspector-tabpanel" role="tabpanel" id="inspector-panel-song" aria-labelledby="inspector-tab-song" hidden={inspectorTab!=='song'}>
-        <SongInspector key={`${state.documentId}:${state.documentEpoch}`} score={state.score} busy={controlsBusy} locked={editLocked} onEdit={edit} master={player?.master?.()} masterDisabled={controlsBusy||!player?.setMaster} onMaster={next=>player!.setMaster!(next)}
+        <SongInspector key={`${state.documentId}:${state.documentEpoch}`} score={state.score} busy={controlsBusy} locked={editLocked} onEdit={edit} styleOpen={styleOpen} onStyleOpenChange={setStyleOpen} master={player?.master?.()} masterDisabled={controlsBusy||!player?.setMaster} onMaster={next=>player!.setMaster!(next)}
           styleGroups={{style:<BusyFieldset busy={controlsBusy} disabled={editLocked} className="style-group"><EngravingPanel key={`engraving/${state.documentEpoch}`} score={state.score} trackIds={trackIds} value={state.settings.engraving} busy={controlsBusy} onEdit={edit} fontStatus={fontStatus} headerFooter={page.headerFooter}/></BusyFieldset>,
             layout:<BusyFieldset busy={controlsBusy} disabled={editLocked} className="style-group"><BarWidthsPanel value={state.settings.engraving} design={barDesign} onDesign={setBarDesign} busy={editBusy} honoured={barWidthsHonoured} onEdit={edit}/><SystemGapsPanel value={state.settings.engraving} systems={renderedSystems} pageLayout={systemGapsLayout} bar={gapBar} busy={editBusy} locked={editLocked} pageError={!!displayStatus?.pageError} onEdit={edit}/><StaffGroupsPanel key={`staff-groups/${state.documentEpoch}`} value={state.settings.engraving} score={state.score} trackIds={trackIds} rendered={visibleTracks} pageLayout={systemGapsLayout} busy={editBusy} locked={editLocked} onEdit={edit}/></BusyFieldset>,
             page:<><BusyFieldset busy={controlsBusy} disabled={editLocked} className="style-group"><PageLayoutPanel key={`page/${state.documentEpoch}`} value={page} busy={controlsBusy} onEdit={edit}/></BusyFieldset><BusyFieldset busy={controlsBusy} className="style-group"><ViewDefaultsPanel current={{zoom,trackView,scoreDisplay:shownDisplay}} load={currentViewDefaults} onSave={saveViewDefaults}/></BusyFieldset></>}}/>
@@ -1891,7 +1905,7 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
         <SoundbankSettingsPanel/>
         <div className="language-setting-row"><label>{t('preferences.language')} <select aria-label={t('preferences.language')} value={preference} onChange={e=>setPreference(e.target.value as LanguagePreference)}><option value="system">{t('preferences.lang_system')}</option><option value="en">{t('preferences.lang_en')}</option><option value="et">{t('preferences.lang_et')}</option><option value="de">{t('preferences.lang_de')}</option></select></label></div>
     </Dialog>}
-    {exportOpen&&<ExportDialog layoutLocked={editLocked} layoutLockedNote={finalized?undefined:t('export.layout_locked_note')} plainNote={state.snapshot.protection&&(state.snapshot.protection.open||state.snapshot.protection.edit!=='none')?t('export.plain_protection_note'):undefined} sounds={state.settings.sounds} trackNames={trackNames} pluginWarnings={pluginStatuses} score={state.score} layout={state.settings.print} page={page} currentSpeedAvailable={practiceRatio!==null} busy={exports.busy||state.busy||exportLaunching} progress={exports.progress} failure={exportError} gpBackingIssue={gpBackingIssue} hasBacking={!!audioSettings.backing} countInBars={playbackState?.practice.settings.countIn.bars??0} onExport={runExport} onCancel={cancelExport}/>}
+    {exportOpen&&<ExportDialog initialFormat={exportFormat} layoutLocked={editLocked} layoutLockedNote={finalized?undefined:t('export.layout_locked_note')} plainNote={state.snapshot.protection&&(state.snapshot.protection.open||state.snapshot.protection.edit!=='none')?t('export.plain_protection_note'):undefined} sounds={state.settings.sounds} trackNames={trackNames} pluginWarnings={pluginStatuses} score={state.score} layout={state.settings.print} page={page} currentSpeedAvailable={practiceRatio!==null} busy={exports.busy||state.busy||exportLaunching} progress={exports.progress} failure={exportError} gpBackingIssue={gpBackingIssue} hasBacking={!!audioSettings.backing} countInBars={playbackState?.practice.settings.countIn.bars??0} onExport={runExport} onCancel={cancelExport}/>}
     {harmonyOpen&&location.beat&&<HarmonyChordDialog score={state.score} target={target} selection={musicSelection} value={location.beat.chord?getHarmonyChord(location.beat.chord):null} busy={state.busy||libraryLoading} library={library} onEdit={edit} onClose={closeModal} onLibraryPut={async entry=>{const revision=++libraryRevision.current,value=await putHarmonyLibraryEntry(entry);if(revision===libraryRevision.current)setLibrary(value);}} onLibraryRemove={async id=>{const revision=++libraryRevision.current,value=await removeHarmonyLibraryEntry(id);if(revision===libraryRevision.current)setLibrary(value);}} onAudition={auditionHarmony} auditionUnavailable={playbackRunning}/>}
     {addTrackOpen&&<AddTrackDialog busy={controlsBusy} locked={editLocked} onAudition={auditionTuning} onAdd={command=>edit(command,score=>{const last=score.tracks.length-1;if(last>=0)select({track:last,staff:0,bar:target.bar,voice:0,beat:0},score.tracks[last].staves[0].tuning.length);})} onClose={()=>setAddTrackOpen(false)}/>}
     {asciiOpen&&onImportConverted&&<AsciiTabImportDialog busy={controlsBusy} onImport={(name,bytes)=>{const job=onImportConverted(name,bytes);documentAction(job);return job;}} onClose={closeAscii}/>}
