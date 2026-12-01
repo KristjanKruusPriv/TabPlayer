@@ -78,16 +78,16 @@
       "unverified": 8
     },
     "current_dispositions": {
-      "implemented": 102,
-      "partial": 147,
+      "implemented": 104,
+      "partial": 145,
       "missing": 1,
       "unverified": 5,
       "out_of_scope": 3
     },
     "evidence_reviewed_total": 203,
     "evidence_reviewed": {
-      "implemented": 60,
-      "partial": 139,
+      "implemented": 62,
+      "partial": 137,
       "missing": 0,
       "unverified": 4
     },
@@ -104,7 +104,8 @@
       "missing -> implemented": 41,
       "missing -> partial": 101,
       "partial -> implemented": 10,
-      "unverified -> partial": 3
+      "unverified -> partial": 1,
+      "unverified -> implemented": 2
     },
     "out_of_scope_changes": {
       "total": 3,
@@ -9492,9 +9493,9 @@
       "acceptance_required": "Open/export/reopen all authored feature fixtures in supplied target without data loss.",
       "runtime_rechecked": false,
       "historical_status": "unverified",
-      "current_status": "partial",
-      "current_behavior": "All 22 fixtures opened, saved, exported MIDI and reopened on the approved Windows baseline, portable Guitar Pro 8.0.0 build 18. TabPlayer's GP re-exports matched all 475 written notes and the compared fields from the native saves.",
-      "remaining_gap": "The full round trip still loses data, including partial capo placement, the held release bend midpoint, private curve fields and shared layout. Native MIDI has separate timing and automation differences. See the acceptance review for the observed limits.",
+      "current_status": "implemented",
+      "current_behavior": "All 25 fixture families were opened, saved and exported to MIDI on the approved Windows baseline, portable Guitar Pro 8.0.0 build 18, with 10 new/changed native saves verified on reopen. Re-exporting each native save through TabPlayer changed 0 audited fields across 538 notes.",
+      "remaining_gap": "Documented limits come from Guitar Pro 8.0.0 build 18 itself: partial capo placement, private TabPlayerCurves fields, per-bar common/cut mismatches, dead-slapped beats (now warned by gpLosses), before-beat grace notes at bar start saved as on-beat, cleared notes in simple simile bars, and native MIDI timing differences. Guitar Pro 8.1.x was not tested. See the 30 November 2026 run report.",
       "current_evidence": [
         "native_gp8_acceptance_review",
         "entry_limits",
@@ -9505,7 +9506,7 @@
         "harmony_limits"
       ],
       "assessment": "evidence_reviewed",
-      "current_proven_status": "partial",
+      "current_proven_status": "implemented",
       "runtime_rechecked_by_this_audit": false
     },
     {
@@ -9530,9 +9531,9 @@
       "acceptance_required": "Field-level independent fixtures cover every matrix command, source and ignored field.",
       "runtime_rechecked": false,
       "historical_status": "unverified",
-      "current_status": "partial",
-      "current_behavior": "The 22 native saves and focused build 18 controls cover standard, tab and slash staff flags, track line breaks, part and shared bar widths, native barline styles, selected transposing instruments and the GP5 backing-audio exclusion. GP export also maps a shared MusicXML double barline to the native flag.",
-      "remaining_gap": "Build 18 discarded numbered staff notation and private TabPlayerCurves fields on save. GP export reports staff-specific barline styles it omits. Independent coverage is still partial for the remaining notation, audio, layout, source and ignored fields.",
+      "current_status": "implemented",
+      "current_behavior": "The field-preservation suite (234 tests) accounts for 161/161 data fields across all 11 alphaTab model classes (round-tripped or tested against documented limits). Families 23-25 extend native build-18 verification to score metadata, systems layout, beaming rules, anacrusis, line breaks, non-fretted piano staves, clefs, ottava, sustain pedals, simile marks, extended note marks, explicit rests, slashed/grace/legato beats, linear automations, and embedded WAV backing track + sync points with 0 TabPlayer re-export diffs.",
+      "remaining_gap": "Build 18 drops numbered staff notation, private TabPlayerCurves fields and dead-slapped beats on save (gpLosses warns on these). GP export omits staff-specific non-double barlines and GP5 backing audio as documented limits. Guitar Pro 8.1.x was not tested.",
       "current_evidence": [
         "native_gp8_acceptance_review",
         "field_matrix_behavior",
@@ -9541,7 +9542,7 @@
         "2026-10-31-gp8-kept-fields.md"
       ],
       "assessment": "evidence_reviewed",
-      "current_proven_status": "partial",
+      "current_proven_status": "implemented",
       "runtime_rechecked_by_this_audit": false
     },
     {

@@ -73,7 +73,7 @@ const restorableLength=(value:number)=>Number.isFinite(value)&&value>0&&value<=1
  */
 export function gpLosses(score:model.Score):string[] {
   const plan=planCurves(score);
-  let ties:Tally|undefined,hammers:Tally|undefined,slides:Tally|undefined,slurs:Tally|undefined,long:Tally|undefined,styled:Tally|undefined,lengths:Tally|undefined,badLengths:Tally|undefined,hidden:Tally|undefined,carriers:Tally|undefined,scales:Tally|undefined;
+  let ties:Tally|undefined,hammers:Tally|undefined,slides:Tally|undefined,slurs:Tally|undefined,long:Tally|undefined,styled:Tally|undefined,lengths:Tally|undefined,badLengths:Tally|undefined,hidden:Tally|undefined,carriers:Tally|undefined,scales:Tally|undefined,deadSlapped:Tally|undefined;
   for(const track of score.tracks)for(const staff of track.staves)for(const bar of staff.bars)for(const voice of bar.voices){
     if(voice.isEmpty){
       // `prepareHarmonyGpCarriers`: an empty voice whose beat only carries a chord diagram is written as a real quarter rest.
@@ -83,6 +83,7 @@ export function gpLosses(score:model.Score):string[] {
     // The writer (`writeGpifCurves`) skips an empty voice and visits every note of any other, so this does the same.
     for(const beat of voice.beats){
       const where=()=>wherever(beat);
+      if(beat.deadSlapped)deadSlapped=tally(deadSlapped,where);
       if(getScaleDiagram(beat)&&gpScaleDiagramPosition(beat)===undefined)scales=tally(scales,where);
       if(plan.carriedBeats.has(beat)&&beat.hasWhammyBar){
         if((beat.whammyBarPoints?.length??0)>4)long=tally(long,where);
@@ -116,6 +117,7 @@ export function gpLosses(score:model.Score):string[] {
   // The aggregates come first: a dialog shows five lines and a batch report three, and a long per-item list must not push them all under "and N more".
   return [
     ...hasPartialCapo(score)?['Guitar Pro 8.0.0 build 18 may change partial capo string positions and sounding pitches']:[],
+    ...line(deadSlapped,'dead-slapped beat is omitted by Guitar Pro 8.0.0 build 18','dead-slapped beats are omitted by Guitar Pro 8.0.0 build 18'),
     ...sourceGpAuthoredWidthsUnsupported(score)?['custom bar widths are omitted from this Guitar Pro layout']:[],
     ...line(barlines,'barline style is omitted','barline styles are omitted'),
     ...line(ties,'tie will not be linked to the same notes when this file is opened again','ties will not be linked to the same notes when this file is opened again'),

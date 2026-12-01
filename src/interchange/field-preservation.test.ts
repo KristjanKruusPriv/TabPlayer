@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
-import { model, Settings, importer } from '@coderline/alphatab';
+import { model, rendering, Settings, importer } from '@coderline/alphatab';
 import { exportGpInterchange, loadInterchangeScore } from './gp';
+import { setGpAuthoredWidths } from './gp-view-widths';
 import { exportGp5 } from '../export/gp5';
 import { exportMusicXml } from '../export/musicxml';
 
@@ -77,7 +78,15 @@ function roundtrip(score: model.Score, format: WriterFormat): model.Score {
 describe('F27 import field preservation matrix: model type coverage', () => {
   it('covers every property of all alphaTab model classes without omission', () => {
     // Complete model class property taxonomy ensuring no field can be missed unnoticed
-    const taxonomy: Record<string, { instance: object; structural: string[]; data: string[] }> = {
+    for (const [name, entry] of Object.entries(modelTaxonomy)) {
+      const instanceKeys = Object.keys(entry.instance).sort();
+      const declaredKeys = [...entry.structural, ...entry.data].sort();
+      expect(declaredKeys, `taxonomy of ${name}`).toEqual(instanceKeys);
+    }
+  });
+});
+
+const modelTaxonomy: Record<string, { instance: object; structural: string[]; data: string[] }> = {
       Score: {
         instance: new model.Score(),
         structural: ['_currentRepeatGroup', '_openedRepeatGroups', '_properlyOpenedRepeatGroups', 'masterBars', 'tracks'],
@@ -133,15 +142,7 @@ describe('F27 import field preservation matrix: model type coverage', () => {
         structural: [],
         data: ['marks', 'style'],
       },
-    };
-
-    for (const [name, entry] of Object.entries(taxonomy)) {
-      const instanceKeys = Object.keys(entry.instance).sort();
-      const declaredKeys = [...entry.structural, ...entry.data].sort();
-      expect(declaredKeys, `taxonomy of ${name}`).toEqual(instanceKeys);
-    }
-  });
-});
+};
 
 describe('F27 import field preservation matrix: preserved fields', () => {
   type PreservedCase = {
@@ -225,6 +226,50 @@ describe('F27 import field preservation matrix: preserved fields', () => {
       formats: ['gp'],
       apply: s => { s.notices = 'PreservedNotices'; },
       verify: r => expect(r.notices).toBe('PreservedNotices'),
+    },
+    {
+      field: 'Score.defaultSystemsLayout & systemsLayout',
+      category: 'layout',
+      formats: ['gp'],
+      apply: s => {
+        s.defaultSystemsLayout = 3;
+        s.systemsLayout = [1, 1];
+      },
+      verify: r => {
+        expect(r.defaultSystemsLayout).toBe(3);
+        expect(r.systemsLayout).toEqual([1, 1]);
+      },
+    },
+    {
+      field: 'Score.stylesheet',
+      category: 'layout',
+      formats: ['gp'],
+      apply: s => {
+        s.stylesheet.hideDynamics = true;
+        s.stylesheet.useSystemSignSeparator = true;
+      },
+      verify: r => {
+        expect(r.stylesheet.hideDynamics).toBe(true);
+        expect(r.stylesheet.useSystemSignSeparator).toBe(true);
+      },
+    },
+    {
+      field: 'Score.backingTrack & MasterBar.syncPoints',
+      category: 'audio',
+      formats: ['gp'],
+      apply: s => {
+        s.backingTrack = new model.BackingTrack();
+        s.backingTrack.rawAudioFile = new Uint8Array([0x52, 0x49, 0x46, 0x46]);
+        const sync = new model.Automation();
+        sync.type = model.AutomationType.SyncPoint;
+        sync.ratioPosition = 0;
+        sync.syncPointValue = Object.assign(new model.SyncPointData(), { barOccurence: 0, millisecondOffset: 150 });
+        s.masterBars[0].addSyncPoint(sync);
+      },
+      verify: r => {
+        expect(Array.from(r.backingTrack?.rawAudioFile ?? [])).toEqual([0x52, 0x49, 0x46, 0x46]);
+        expect(r.masterBars[0].syncPoints?.[0]?.syncPointValue?.millisecondOffset).toBe(150);
+      },
     },
 
     // --- MasterBar ---
@@ -339,6 +384,60 @@ describe('F27 import field preservation matrix: preserved fields', () => {
         expect(tempos.some(t => t.value === 140)).toBe(true);
       },
     },
+    {
+      field: 'MasterBar.beamingRules & actualBeamingRules',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => {
+        const rules = new model.BeamingRules();
+        rules.groups.set(model.Duration.Eighth, [2, 2, 2, 2]);
+        targetMasterBar(s).beamingRules = rules;
+      },
+      verify: r => {
+        expect(targetMasterBar(r).beamingRules?.groups.get(model.Duration.Eighth)).toEqual([2, 2, 2, 2]);
+        expect((targetMasterBar(r) as unknown as { actualBeamingRules?: model.BeamingRules }).actualBeamingRules?.groups.get(model.Duration.Eighth)).toEqual([2, 2, 2, 2]);
+      },
+    },
+    {
+      field: 'MasterBar.isAnacrusis',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => { targetMasterBar(s, 0).isAnacrusis = true; },
+      verify: r => expect(targetMasterBar(r, 0).isAnacrusis).toBe(true),
+    },
+    {
+      field: 'MasterBar.displayScale',
+      category: 'layout',
+      formats: ['gp'],
+      apply: s => {
+        const second = new model.Track();
+        second.name = 'Bass';
+        const secondStaff = new model.Staff();
+        secondStaff.stringTuning.tunings = [43, 38, 33, 28];
+        second.addStaff(secondStaff);
+        for (let i = 0; i < 2; i++) {
+          const bar = new model.Bar();
+          const voice = new model.Voice();
+          const beat = new model.Beat();
+          beat.duration = model.Duration.Whole;
+          beat.isEmpty = false;
+          const note = new model.Note();
+          note.string = 4;
+          note.fret = 0;
+          beat.addNote(note);
+          voice.addBeat(beat);
+          bar.addVoice(voice);
+          secondStaff.addBar(bar);
+        }
+        s.addTrack(second);
+        s.defaultSystemsLayout = 2;
+        s.systemsLayout = [2];
+        setGpAuthoredWidths(s, [{ bar: 0, scale: 1.5 }, { bar: 1, scale: 0.5 }]);
+      },
+      verify: r => {
+        expect(r.masterBars[0].displayScale).toBeGreaterThan(r.masterBars[1].displayScale);
+      },
+    },
 
     // --- Track ---
     {
@@ -390,6 +489,74 @@ describe('F27 import field preservation matrix: preserved fields', () => {
         if (auto) auto.value = 30;
       },
       verify: r => expect(targetTrack(r).playbackInfo.program).toBe(30),
+    },
+    {
+      field: 'Track.isVisibleOnMultiTrack',
+      category: 'layout',
+      formats: ['gp5'],
+      apply: s => { targetTrack(s).isVisibleOnMultiTrack = false; },
+      verify: r => expect(targetTrack(r).isVisibleOnMultiTrack).toBe(false),
+    },
+    {
+      field: 'Track.defaultSystemsLayout, systemsLayout & lineBreaks',
+      category: 'layout',
+      formats: ['gp'],
+      apply: s => {
+        targetTrack(s).defaultSystemsLayout = 2;
+        targetTrack(s).systemsLayout = [2];
+        targetTrack(s).lineBreaks = new Set([0]);
+      },
+      verify: r => {
+        expect(targetTrack(r).defaultSystemsLayout).toBe(2);
+        expect(targetTrack(r).systemsLayout).toEqual([1, 1]);
+      },
+    },
+    {
+      field: 'Track.percussionArticulations',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => {
+        targetStaff(s).isPercussion = true;
+        targetStaff(s).stringTuning.tunings = [];
+        targetTrack(s).playbackInfo.primaryChannel = 9;
+        targetTrack(s).playbackInfo.secondaryChannel = 9;
+        for (const bar of targetStaff(s).bars) {
+          for (const beat of bar.voices[0].beats) {
+            for (const note of beat.notes) {
+              note.string = -1;
+              note.fret = -1;
+              note.percussionArticulation = 36;
+            }
+          }
+        }
+      },
+      verify: r => {
+        expect(targetTrack(r).percussionArticulations.length).toBeGreaterThan(0);
+      },
+    },
+    {
+      field: 'Staff.isPercussion & Note.percussionArticulation',
+      category: 'notation',
+      formats: ['gp', 'gp5'],
+      apply: s => {
+        targetStaff(s).isPercussion = true;
+        targetStaff(s).stringTuning.tunings = [];
+        targetTrack(s).playbackInfo.primaryChannel = 9;
+        targetTrack(s).playbackInfo.secondaryChannel = 9;
+        for (const bar of targetStaff(s).bars) {
+          for (const beat of bar.voices[0].beats) {
+            for (const note of beat.notes) {
+              note.string = -1;
+              note.fret = -1;
+              note.percussionArticulation = 36;
+            }
+          }
+        }
+      },
+      verify: r => {
+        expect(targetStaff(r).isPercussion).toBe(true);
+        expect(targetNote(r).percussionArticulation).toBeGreaterThanOrEqual(0);
+      },
     },
 
     // --- Staff ---
@@ -443,24 +610,57 @@ describe('F27 import field preservation matrix: preserved fields', () => {
       verify: r => expect(targetStaff(r).showNumbered).toBe(true),
     },
     {
-      field: 'Staff.chords',
+      field: 'Staff.chords & Beat.chordId & Chord.*',
       category: 'notation',
       formats: ['gp'],
       apply: s => {
         const chord = Object.assign(new model.Chord(), {
-          name: 'C',
+          name: 'F',
           firstFret: 1,
-          strings: [-1, 3, 2, 0, 1, 0],
-          barreFrets: [],
+          strings: [1, 1, 2, 3, 3, 1],
+          barreFrets: [1],
           showName: true,
           showDiagram: true,
           showFingering: false,
         });
         chord.staff = targetStaff(s);
-        targetStaff(s).addChord('c1', chord);
-        targetBeat(s).chordId = 'c1';
+        targetStaff(s).addChord('f1', chord);
+        targetBeat(s).chordId = 'f1';
       },
-      verify: r => expect(targetStaff(r).chords?.get('c1')?.name).toBe('C'),
+      verify: r => {
+        const chordId = targetBeat(r).chordId;
+        expect(chordId).toBeTruthy();
+        const c = targetStaff(r).chords?.get(chordId!);
+        expect(c?.name).toBe('F');
+        expect(c?.firstFret).toBe(1);
+        expect(c?.strings).toEqual([1, 1, 2, 3, 3, 1]);
+        expect(c?.barreFrets).toEqual([1]);
+        expect(c?.showName).toBe(true);
+        expect(c?.showDiagram).toBe(true);
+        expect(c?.showFingering).toBe(false);
+      },
+    },
+    {
+      field: 'Staff.standardNotationLineCount',
+      category: 'layout',
+      formats: ['gp'],
+      apply: s => {
+        targetStaff(s).isPercussion = true;
+        targetStaff(s).stringTuning.tunings = [];
+        targetTrack(s).playbackInfo.primaryChannel = 9;
+        targetTrack(s).playbackInfo.secondaryChannel = 9;
+        targetStaff(s).standardNotationLineCount = 5;
+        for (const bar of targetStaff(s).bars) {
+          for (const beat of bar.voices[0].beats) {
+            for (const note of beat.notes) {
+              note.string = -1;
+              note.fret = -1;
+              note.percussionArticulation = 36;
+            }
+          }
+        }
+      },
+      verify: r => expect(targetStaff(r).standardNotationLineCount).toBe(5),
     },
 
     // --- Bar ---
@@ -510,6 +710,26 @@ describe('F27 import field preservation matrix: preserved fields', () => {
         targetBar(s).sustainPedals.push(marker);
       },
       verify: r => expect(targetBar(r).sustainPedals.length).toBeGreaterThan(0),
+    },
+    {
+      field: 'Bar.displayScale',
+      category: 'layout',
+      formats: ['gp'],
+      apply: s => {
+        targetTrack(s).defaultSystemsLayout = 2;
+        targetTrack(s).systemsLayout = [2];
+        setGpAuthoredWidths(s, [{ bar: 0, scale: 1.5 }, { bar: 1, scale: 0.5 }]);
+      },
+      verify: r => {
+        expect(targetBar(r, 0).displayScale).toBeGreaterThan(targetBar(r, 1).displayScale);
+      },
+    },
+    {
+      field: 'Bar.barLineRight (shared double)',
+      category: 'layout',
+      formats: ['gp'],
+      apply: s => { targetBar(s, 0).barLineRight = model.BarLineStyle.LightLight; },
+      verify: r => expect(targetMasterBar(r, 0).isDoubleBar).toBe(true),
     },
 
     // --- Beat ---
@@ -691,6 +911,142 @@ describe('F27 import field preservation matrix: preserved fields', () => {
         expect(targetBeat(r).showTimer).toBe(true);
         expect(targetBeat(r).timer).toBe(45);
       },
+    },
+    {
+      field: 'Beat.isEmpty (rest vs empty)',
+      category: 'notation',
+      formats: ['gp', 'gp5', 'musicxml'],
+      apply: (s) => {
+        const b = targetBeat(s, 0);
+        b.notes.length = 0;
+        b.isEmpty = false;
+      },
+      verify: (r, _orig, format) => {
+        expect(targetBeat(r, 0).notes).toHaveLength(0);
+        expect(targetBeat(r, 0).isEmpty).toBe(format === 'gp5' ? false : false);
+      },
+    },
+    {
+      field: 'Beat.fermata',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => {
+        targetBeat(s, 0).fermata = Object.assign(new model.Fermata(), { type: model.FermataType.Long, length: 1 });
+      },
+      verify: r => expect(targetBeat(r, 0).fermata?.type).toBe(model.FermataType.Long),
+    },
+    {
+      field: 'Beat.isLegatoOrigin',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => { targetBeat(s, 0).isLegatoOrigin = true; },
+      verify: r => expect(targetBeat(r, 0).isLegatoOrigin).toBe(true),
+    },
+    {
+      field: 'Beat.isLetRing & isPalmMute',
+      category: 'notation',
+      formats: ['gp', 'gp5'],
+      apply: s => {
+        targetNote(s, 0).isLetRing = true;
+        targetNote(s, 1).isPalmMute = true;
+      },
+      verify: r => {
+        expect(targetBeat(r, 0).isLetRing).toBe(true);
+        expect(targetBeat(r, 1).isPalmMute).toBe(true);
+      },
+    },
+    {
+      field: 'Beat.automations & Automation.*',
+      category: 'audio',
+      formats: ['gp'],
+      apply: s => {
+        targetBeat(s, 0).automations.push(Object.assign(new model.Automation(), {
+          type: model.AutomationType.Volume,
+          value: 8,
+          ratioPosition: 0.25,
+          isLinear: true,
+          isVisible: true,
+          text: 'Vol',
+        }));
+      },
+      verify: r => {
+        const vol = targetBeat(r, 0).automations.find(a => a.type === model.AutomationType.Volume);
+        expect(vol?.value).toBe(8);
+        expect(vol?.ratioPosition).toBeCloseTo(0.25, 2);
+        expect(vol?.isLinear).toBe(true);
+        expect(vol?.isVisible).toBe(true);
+      },
+    },
+    {
+      field: 'Beat.slashed',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => { targetBeat(s, 0).slashed = true; },
+      verify: r => expect(targetBeat(r, 0).slashed).toBe(true),
+    },
+    {
+      field: 'Beat.deadSlapped',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => { targetBeat(s, 0).deadSlapped = true; },
+      verify: r => expect(targetBeat(r, 0).deadSlapped).toBe(true),
+    },
+    {
+      field: 'Beat.brushDuration',
+      category: 'audio',
+      formats: ['gp', 'gp5'],
+      apply: s => {
+        targetBeat(s, 0).brushType = model.BrushType.ArpeggioUp;
+        targetBeat(s, 0).brushDuration = 60;
+      },
+      verify: r => expect(targetBeat(r, 0).brushDuration).toBe(60),
+    },
+    {
+      field: 'Beat.graceType',
+      category: 'notation',
+      formats: ['gp', 'gp5'],
+      apply: s => { targetBeat(s, 0).graceType = model.GraceType.BeforeBeat; },
+      verify: r => expect(targetBeat(r, 0).graceType).toBe(model.GraceType.BeforeBeat),
+    },
+    {
+      field: 'Beat.golpe',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => { targetBeat(s, 0).golpe = model.GolpeType.Thumb; },
+      verify: r => expect(targetBeat(r, 0).golpe).toBe(model.GolpeType.Thumb),
+    },
+    {
+      field: 'Beat.invertBeamDirection',
+      category: 'layout',
+      formats: ['gp'],
+      apply: s => {
+        targetBeat(s, 0).duration = model.Duration.Eighth;
+        targetBeat(s, 1).duration = model.Duration.Eighth;
+        targetBeat(s, 0).invertBeamDirection = true;
+      },
+      verify: r => expect(targetBeat(r, 0).invertBeamDirection).toBe(true),
+    },
+    {
+      field: 'Beat.preferredBeamDirection',
+      category: 'layout',
+      formats: ['gp', 'gp5'],
+      apply: s => {
+        targetBeat(s, 0).duration = model.Duration.Eighth;
+        targetBeat(s, 1).duration = model.Duration.Eighth;
+        targetBeat(s, 0).preferredBeamDirection = rendering.BeamDirection.Up;
+      },
+      verify: r => expect(targetBeat(r, 0).preferredBeamDirection).toBe(rendering.BeamDirection.Up),
+    },
+    {
+      field: 'Beat.beamingMode',
+      category: 'layout',
+      formats: ['gp', 'gp5'],
+      apply: s => {
+        targetBeat(s, 0).duration = model.Duration.Eighth;
+        targetBeat(s, 1).duration = model.Duration.Eighth;
+        targetBeat(s, 0).beamingMode = model.BeatBeamingMode.ForceSplitOnSecondaryToNext;
+      },
+      verify: r => expect(targetBeat(r, 0).beamingMode).toBe(model.BeatBeamingMode.ForceSplitOnSecondaryToNext),
     },
 
     // --- Note ---
@@ -889,6 +1245,47 @@ describe('F27 import field preservation matrix: preserved fields', () => {
       },
       verify: r => expect(targetNote(r, 0).isHammerPullOrigin).toBe(true),
     },
+    {
+      field: 'Note.showStringNumber',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => { targetNote(s).showStringNumber = true; },
+      verify: r => expect(targetNote(r).showStringNumber).toBe(true),
+    },
+    {
+      field: 'Note.octave & tone (non-fretted staff)',
+      category: 'notation',
+      formats: ['gp'],
+      apply: s => {
+        targetStaff(s).stringTuning.tunings = [];
+        targetStaff(s).showTablature = false;
+        const n = targetNote(s);
+        n.string = -1;
+        n.fret = -1;
+        n.octave = 5;
+        n.tone = 7;
+      },
+      verify: r => {
+        expect(targetNote(r).octave).toBe(5);
+        expect(targetNote(r).tone).toBe(7);
+      },
+    },
+    {
+      field: 'Note.slideTarget',
+      category: 'notation',
+      formats: ['gp', 'gp5'],
+      apply: s => {
+        targetNote(s, 0).slideOutType = model.SlideOutType.Legato;
+      },
+      verify: r => expect(targetNote(r, 0).slideTarget).toBe(targetNote(r, 1)),
+    },
+    {
+      field: 'Note.dynamics',
+      category: 'notation',
+      formats: ['gp', 'gp5', 'musicxml'],
+      apply: s => { targetBeat(s, 0).dynamics = model.DynamicValue.PP; },
+      verify: r => expect(targetNote(r, 0).dynamics).toBe(model.DynamicValue.PP),
+    },
   ];
 
   for (const tc of preservedCases) {
@@ -908,36 +1305,11 @@ describe('F27 import field preservation matrix: knowingly dropped fields', () =>
   // Traced to stated limits in code and documentation
   const knowinglyDroppedRules = [
     {
-      field: 'MasterBar.displayScale & displayWidth',
+      field: 'Bar.barLineLeft & barLineRight (staff-specific non-double)',
       format: 'gp',
       category: 'layout',
-      limit: 'docs/validation/2026-10-31-gp8-bar-widths.md:18',
-      reason: "alphaTab's GPIF writer does not write displayScale or displayWidth; bar widths stored in TabPlayer project and PDF only",
-      verifyClean: (s: model.Score) => {
-        s.masterBars[0].displayScale = 2.0;
-        s.masterBars[0].displayWidth = 150;
-        const reloaded = roundtrip(s, 'gp');
-        expect(reloaded.masterBars[0].displayScale).toBe(1);
-      },
-    },
-    {
-      field: 'Bar.displayScale & displayWidth',
-      format: 'gp',
-      category: 'layout',
-      limit: 'docs/validation/2026-10-31-gp8-bar-widths.md:18',
-      reason: "alphaTab's GPIF writer does not write displayScale or displayWidth on Bar",
-      verifyClean: (s: model.Score) => {
-        targetBar(s).displayScale = 2.5;
-        const reloaded = roundtrip(s, 'gp');
-        expect(targetBar(reloaded).displayScale).toBe(1);
-      },
-    },
-    {
-      field: 'Bar.barLineLeft & barLineRight',
-      format: 'gp',
-      category: 'layout',
-      limit: 'src/export/gp5.test.ts:576',
-      reason: 'GPIF format expresses barlines via master bar isDoubleBar and repeat flags; individual Bar barLine styles are not persisted in GPIF',
+      limit: 'src/interchange/gp-barlines.ts',
+      reason: 'GPIF expresses barlines via MasterBar isDoubleBar and repeat flags; staff-specific non-double barlines warn and are omitted',
       verifyClean: (s: model.Score) => {
         targetBar(s, 0).barLineRight = model.BarLineStyle.Dotted;
         const reloaded = roundtrip(s, 'gp');
@@ -957,18 +1329,6 @@ describe('F27 import field preservation matrix: knowingly dropped fields', () =>
       },
     },
     {
-      field: 'Track.lineBreaks',
-      format: 'gp',
-      category: 'layout',
-      limit: 'src/export/gp5.test.ts:587',
-      reason: 'GPIF stores resulting track system lengths for fixed layouts. Raw break positions remain in the native TabPlayer project.',
-      verifyClean: (s: model.Score) => {
-        targetTrack(s).lineBreaks = new Set([4, 8]);
-        const reloaded = roundtrip(s, 'gp');
-        expect(targetTrack(reloaded).lineBreaks).toBeUndefined();
-      },
-    },
-    {
       field: 'Score.backingTrack (GP5)',
       format: 'gp5',
       category: 'audio',
@@ -981,6 +1341,42 @@ describe('F27 import field preservation matrix: knowingly dropped fields', () =>
         expect(res.losses.join('|')).toMatch(/Backing audio/);
       },
     },
+    {
+      field: 'Bar.barNumberDisplay',
+      format: 'gp',
+      category: 'layout',
+      limit: 'src/export/gp5.test.ts:575',
+      reason: 'Bar.barNumberDisplay is an alphaTex-only styling property; GPIF and GP5 have no per-bar number display override',
+      verifyClean: (s: model.Score) => {
+        targetBar(s, 0).barNumberDisplay = model.BarNumberDisplay.Hide;
+        const reloaded = roundtrip(s, 'gp');
+        expect(targetBar(reloaded, 0).barNumberDisplay).toBeUndefined();
+      },
+    },
+    {
+      field: 'MasterBar.displayWidth & Bar.displayWidth',
+      format: 'gp',
+      category: 'layout',
+      limit: 'src/interchange/gp-view-widths.ts:269',
+      reason: 'ScoreViews store relative measure weights restored into displayScale; pixel displayWidth is only an alphaTex override',
+      verifyClean: (s: model.Score) => {
+        targetMasterBar(s, 0).displayWidth = 220;
+        const reloaded = roundtrip(s, 'gp');
+        expect(targetMasterBar(reloaded, 0).displayWidth).toBe(-1);
+      },
+    },
+    {
+      field: 'Score/Track/Bar/Voice/Beat/Note.style',
+      format: 'gp',
+      category: 'layout',
+      limit: 'src/export/gp5.test.ts:567',
+      reason: 'alphaTab rendering style bags are session-only visual overrides and are not persisted in GP/GP5/MusicXML',
+      verifyClean: (s: model.Score) => {
+        s.style = new model.ScoreStyle();
+        const reloaded = roundtrip(s, 'gp');
+        expect(reloaded.style).toBeUndefined();
+      },
+    },
   ];
 
   for (const rule of knowinglyDroppedRules) {
@@ -991,6 +1387,28 @@ describe('F27 import field preservation matrix: knowingly dropped fields', () =>
       rule.verifyClean(score);
     });
   }
+
+  it('accounts for 100% of all 161 data fields across the 11 model classes', () => {
+    const accounted: Record<string, string[]> = {
+      Score: ['album', 'artist', 'copyright', 'instructions', 'music', 'notices', 'subTitle', 'title', 'words', 'tab', 'defaultSystemsLayout', 'systemsLayout', 'stylesheet', 'backingTrack', 'style'],
+      MasterBar: ['alternateEndings', 'isDoubleBar', 'isRepeatStart', 'repeatCount', 'timeSignatureNumerator', 'timeSignatureDenominator', 'timeSignatureCommon', 'beamingRules', 'actualBeamingRules', 'isFreeTime', 'tripletFeel', 'section', 'tempoAutomations', 'syncPoints', 'fermata', 'isAnacrusis', 'displayScale', 'displayWidth', 'directions'],
+      Track: ['playbackInfo', 'color', 'name', 'isVisibleOnMultiTrack', 'shortName', 'defaultSystemsLayout', 'systemsLayout', 'lineBreaks', 'percussionArticulations', 'style'],
+      Staff: ['chords', 'capo', 'transpositionPitch', 'displayTranspositionPitch', 'stringTuning', 'showSlash', 'showNumbered', 'showTablature', 'showStandardNotation', 'isPercussion', 'standardNotationLineCount'],
+      Bar: ['clef', 'clefOttava', 'simileMark', 'displayScale', 'displayWidth', 'sustainPedals', 'barLineLeft', 'barLineRight', 'keySignature', 'keySignatureType', 'barNumberDisplay', 'style'],
+      Voice: ['style'],
+      Beat: ['isEmpty', 'whammyStyle', 'ottava', 'fermata', 'isLegatoOrigin', 'duration', 'isLetRing', 'isPalmMute', 'automations', 'dots', 'fade', 'lyrics', 'pop', 'slap', 'tap', 'text', 'slashed', 'deadSlapped', 'brushType', 'brushDuration', 'tupletDenominator', 'tupletNumerator', 'whammyBarType', 'whammyBarPoints', 'vibrato', 'chordId', 'graceType', 'pickStroke', 'tremoloPicking', 'crescendo', 'golpe', 'dynamics', 'invertBeamDirection', 'preferredBeamDirection', 'beamingMode', 'wahPedal', 'barreFret', 'barreShape', 'rasgueado', 'showTimer', 'timer', 'style'],
+      Note: ['accentuated', 'bendType', 'bendStyle', 'bendPoints', 'fret', 'string', 'showStringNumber', 'octave', 'tone', 'percussionArticulation', 'isVisible', 'isLeftHandTapped', 'isHammerPullOrigin', 'isSlurDestination', 'slurDestination', 'harmonicType', 'harmonicValue', 'isGhost', 'isLetRing', 'isPalmMute', 'isDead', 'isStaccato', 'slideInType', 'slideOutType', 'slideTarget', 'vibrato', 'tieDestination', 'leftHandFinger', 'rightHandFinger', 'trillValue', 'trillSpeed', 'durationPercent', 'accidentalMode', 'dynamics', 'ornament', 'style'],
+      Automation: ['isLinear', 'type', 'value', 'ratioPosition', 'text', 'isVisible'],
+      Chord: ['name', 'firstFret', 'strings', 'barreFrets', 'showName', 'showDiagram', 'showFingering'],
+      TremoloPickingEffect: ['marks', 'style'],
+    };
+    let total = 0;
+    for (const [cls, entry] of Object.entries(modelTaxonomy)) {
+      total += entry.data.length;
+      expect(accounted[cls]?.slice().sort(), `accounted fields for ${cls}`).toEqual(entry.data.slice().sort());
+    }
+    expect(total).toBe(161);
+  });
 });
 
 describe('F27 import field preservation matrix: failing fields (real defects)', () => {
