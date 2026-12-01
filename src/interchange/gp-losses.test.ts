@@ -525,6 +525,14 @@ describe('GP 7/8 export loss list',()=>{
     });
   });
 
+  it('warns when a score contains dead-slapped beats omitted by Guitar Pro 8.0.0 build 18',()=>{
+    const score=build(2);
+    score.tracks[0].staves[0].bars[0].voices[0].beats[3].deadSlapped=true;
+    expect(gpLosses(score)).toEqual(['1 dead-slapped beat is omitted by Guitar Pro 8.0.0 build 18 (first at track 1, bar 1, beat 4)']);
+    score.tracks[0].staves[0].bars[1].voices[0].beats[0].deadSlapped=true;
+    expect(gpLosses(score)).toEqual(['2 dead-slapped beats are omitted by Guitar Pro 8.0.0 build 18 (first at track 1, bar 1, beat 4)']);
+  });
+
   it('does not throw on a score with no links, an empty voice, no bars or a half-built bar',()=>{
     expect(gpLosses(new model.Score())).toEqual([]);
     const score=build(2);score.tracks[0].staves[0].bars[0].voices[0].beats.length=0;

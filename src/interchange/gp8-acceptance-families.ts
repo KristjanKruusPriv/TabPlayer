@@ -2,7 +2,7 @@
 // private additions it makes (fermatas, beam direction, chord diagrams, lyrics, percussion references, channel-strip automations, tempo
 // units, stylesheet members, TabPlayerCurves, partial capo) are exactly what a person opens in Guitar Pro 8.
 // Not a test file: scripts/gp8-acceptance-kit.mjs runs src/interchange/gp8-acceptance-kit-write.test.ts to call writeKitFiles.
-import { model, Settings } from '@coderline/alphatab';
+import { model, rendering, Settings } from '@coderline/alphatab';
 import { createHash } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -313,7 +313,122 @@ export const KIT_FAMILIES: KitFamily[] = [
     cases: [{ name: 'plain bar 1', build: () => {} }, { name: 'plain bar 2', build: () => {} }],
     elements: ['Property[PartialCapoFret]', 'Property[PartialCapoStringFlags]'],
   },
+  {
+    id: 'metadata-layout', title: 'Score metadata, systems layout, beaming rules, anacrusis and track visibility',
+    look: 'Full score metadata (title, subtitle, album, words, music, copyright, tabber, instructions, notices), anacrusis pickup bar, 2+2+2+2 eighth beaming rules, systems layout counts, line breaks, bar scales and multi-track visibility.',
+    tracks: [
+      { name: 'Lead', short: 'Lead', build: ({ track }) => { track.defaultSystemsLayout = 3; track.systemsLayout = [2, 1]; track.isVisibleOnMultiTrack = true; } },
+      { name: 'Rhythm', short: 'Rhy', build: ({ track }) => { track.defaultSystemsLayout = 3; track.systemsLayout = [2, 1]; track.isVisibleOnMultiTrack = false; } },
+    ],
+    cases: [
+      { name: 'anacrusis pickup', time: [4, 4], beats: 2, build: (c) => { c.masterBar.isAnacrusis = true; } },
+      { name: 'beaming rules 2+2+2+2', time: [4, 4], build: (c) => { const br = new model.BeamingRules(); br.groups.set(model.Duration.Eighth, [2, 2, 2, 2]); c.masterBar.beamingRules = br; } },
+      { name: 'line break and scales', time: [4, 4], build: (c) => { c.bar.displayScale = 0.9; c.masterBar.displayScale = 0.85; } },
+    ],
+    post: (score) => {
+      score.title = 'GP8 acceptance: metadata-layout';
+      score.subTitle = 'Acceptance Subtitle';
+      score.artist = 'TabPlayer acceptance kit';
+      score.album = 'Acceptance Album';
+      score.words = 'Acceptance Lyricist';
+      score.music = 'Acceptance Composer';
+      score.copyright = '2026 Acceptance Suite';
+      score.tab = 'Acceptance Tabber';
+      score.instructions = 'Play cleanly across systems.';
+      score.notices = 'No unverified metadata claims.';
+      score.defaultSystemsLayout = 2;
+      score.systemsLayout = [2, 1];
+      score.tracks[0].lineBreaks = new Set([0]);
+    },
+    elements: ['Score>Title', 'Score>SubTitle', 'Score>Artist', 'Score>Album', 'Score>Words', 'Score>Music', 'Score>Copyright', 'Score>Tabber', 'Score>Instructions', 'Score>Notices', 'Score>ScoreSystemsDefaultLayout', 'Score>ScoreSystemsLayout', 'MasterTrack>Anacrusis', 'MasterBar>XProperties', 'Track>SystemsDefautLayout', 'Track>SystemsLayout'],
+  },
+  {
+    id: 'notation-extended', title: 'Non-fretted piano staff, clefs, ottava, sustain pedal, simile and extended note marks',
+    look: 'Guitar track with string number mark, forced sharp accidental, turn ornament, slides into from above and out upward, and a simple simile bar mark; plus a non-fretted piano track with treble/bass/alto/tenor clefs, 8va ottava and sustain pedal.',
+    tracks: [
+      { name: 'Guitar', short: 'Gtr', build: ({ staff }) => { staff.standardNotationLineCount = 6; } },
+      { name: 'Piano', short: 'Pno', program: 0, tuning: [], build: ({ track, staff }) => { staff.showStandardNotation = true; staff.showTablature = false; track.playbackInfo.program = 0; } },
+    ],
+    cases: [
+      { name: 'string number, sharp & turn', build: (c) => { c.notes[0].showStringNumber = true; c.notes[1].accidentalMode = model.NoteAccidentalMode.ForceSharp; c.notes[2].ornament = model.NoteOrnament.Turn; } },
+      { name: 'slide above & slide up', build: (c) => { c.notes[0].slideInType = model.SlideInType.IntoFromAbove; c.notes[1].slideOutType = model.SlideOutType.OutUp; } },
+      { name: 'reference bar', build: () => {} },
+      { name: 'simile simple', build: (c) => { c.bar.simileMark = model.SimileMark.Simple; } },
+    ],
+    post: (score) => {
+      const piano = score.tracks[1]?.staves[0];
+      if (!piano) return;
+      const clefs = [model.Clef.G2, model.Clef.F4, model.Clef.C3, model.Clef.C4];
+      piano.bars.forEach((bar, barIndex) => {
+        bar.clef = clefs[barIndex] ?? model.Clef.G2;
+        if (barIndex === 0) {
+          bar.clefOttava = model.Ottavia._8va;
+          bar.sustainPedals = [
+            Object.assign(new model.SustainPedalMarker(), { ratioPosition: 0, pedalType: model.SustainPedalMarkerType.Down }),
+            Object.assign(new model.SustainPedalMarker(), { ratioPosition: 0.75, pedalType: model.SustainPedalMarkerType.Up }),
+          ];
+        }
+        bar.voices[0].beats.forEach((beat, beatIndex) => {
+          beat.notes.forEach((note) => {
+            note.string = -1;
+            note.fret = -1;
+            note.octave = barIndex === 1 ? 3 : 4;
+            note.tone = [0, 2, 4, 5][beatIndex % 4];
+          });
+        });
+      });
+    },
+    midi: { timing: false, why: 'Simile bars repeat the prior bar in Guitar Pro MIDI export.' },
+    elements: ['Bar>Clef', 'Bar>Ottavia', 'Bar>SimileMark', 'Property[ShowStringNumber]', 'Pitch>Accidental', 'Note>Ornament', 'Property[Slide]', 'Property[Octave]', 'Property[Tone]', 'Automation>Type'],
+  },
+  {
+    id: 'beats-automations', title: 'Rests, slash/dead-slap, grace notes, legato origin, beaming modes, vibrato/fade, linear automations and backing track sync',
+    look: 'Explicit rest, slashed and dead-slapped beats, before-beat and on-beat grace notes, legato origin, manual up beam direction and split-on-secondary beaming mode, beat vibrato and fade-in, linear tempo/balance automations, plus an embedded WAV backing track and bar sync points.',
+    cases: [
+      { name: 'rest, slash & dead slap', build: (c) => { c.beats[1].notes.slice().forEach((n) => c.beats[1].removeNote(n)); c.beats[1].isEmpty = false; c.beats[2].slashed = true; c.beats[3].deadSlapped = true; } },
+      { name: 'grace notes & legato', build: (c) => { c.beats[0].graceType = model.GraceType.BeforeBeat; c.beats[1].graceType = model.GraceType.OnBeat; c.beats[2].isLegatoOrigin = true; } },
+      { name: 'beam direction & split mode', time: [4, 4], beats: 4, build: (c) => { c.beats[0].duration = model.Duration.Eighth; c.beats[1].duration = model.Duration.Eighth; c.beats[0].preferredBeamDirection = rendering.BeamDirection.Up; c.beats[1].beamingMode = model.BeatBeamingMode.ForceSplitOnSecondaryToNext; } },
+      {
+        name: 'vibrato, fade & linear automations',
+        build: (c) => {
+          c.beats[0].vibrato = model.VibratoType.Slight;
+          c.beats[1].fade = model.FadeType.FadeIn;
+          c.masterBar.tempoAutomations.push(model.Automation.buildTempoAutomation(true, 0.5, 140, 2));
+          const bal = new model.Automation();
+          bal.type = model.AutomationType.Balance;
+          bal.isLinear = true;
+          bal.ratioPosition = 0.25;
+          bal.value = 0.75;
+          c.beats[0].automations.push(bal);
+        },
+      },
+    ],
+    post: (score) => {
+      score.backingTrack = new model.BackingTrack();
+      score.backingTrack.rawAudioFile = makeSilentWav();
+      [0, 2].forEach((barIndex, i) => {
+        const sync = new model.Automation();
+        sync.type = model.AutomationType.SyncPoint;
+        sync.ratioPosition = 0;
+        sync.syncPointValue = Object.assign(new model.SyncPointData(), { barOccurence: 0, millisecondOffset: i * 4000 });
+        score.masterBars[barIndex]?.addSyncPoint(sync);
+      });
+    },
+    midi: { timing: false, why: 'Grace notes, dead-slapped beats and linear tempo ramps alter MIDI event counts and timing.' },
+    elements: ['Beat>GraceNotes', 'Beat>Slashed', 'Beat>DeadSlapped', 'Beat>Legato', 'Beat>Fadding', 'Property[VibratoWTremBar]', 'Automation>Linear', 'BackingTrack', 'Asset>EmbeddedFilePath'],
+  },
 ];
+
+function makeSilentWav(sampleRate = 8000, seconds = 0.5): Uint8Array {
+  const samples = Math.floor(sampleRate * seconds), dataSize = samples * 2;
+  const buf = new ArrayBuffer(44 + dataSize), view = new DataView(buf);
+  const str = (offset: number, text: string) => { for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i)); };
+  str(0, 'RIFF'); view.setUint32(4, 36 + dataSize, true); str(8, 'WAVE');
+  str(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true); view.setUint32(28, sampleRate * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  str(36, 'data'); view.setUint32(40, dataSize, true);
+  return new Uint8Array(buf);
+}
 
 // ---------------------------------------------------------------------------------------------------------------------
 function resetAlphaTabIds() {

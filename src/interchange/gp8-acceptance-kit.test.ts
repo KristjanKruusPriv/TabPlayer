@@ -32,7 +32,7 @@ describe('the builder (in memory)', () => {
   it('has the original families and the ones TabPlayer\'s exporter adds', () => {
     const ids = kit.map((f) => f.meta.id);
     for (const id of ['structure', 'repeats', 'fermata', 'fermata-control', 'dynamics', 'bends', 'links', 'note-marks', 'harmonics-ornaments', 'strokes-gestures', 'rhythm', 'tracks-tuning', 'chord-diagram',
-      'lyrics-verses', 'percussion', 'mix-automation', 'tempo-unit', 'common-cut-uniform', 'common-cut-mixed', 'curves-private', 'golpe', 'partial-capo']) expect(ids, id).toContain(id);
+      'lyrics-verses', 'percussion', 'mix-automation', 'tempo-unit', 'common-cut-uniform', 'common-cut-mixed', 'curves-private', 'golpe', 'partial-capo', 'metadata-layout', 'notation-extended', 'beats-automations']) expect(ids, id).toContain(id);
     expect(new Set(ids).size).toBe(ids.length);
   });
 
