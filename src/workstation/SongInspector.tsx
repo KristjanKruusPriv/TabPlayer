@@ -22,7 +22,7 @@ const metadataLabels = [['subTitle', 'editor.subtitle'], ['album', 'editor.album
  * notation (one row that opens the Score style dialog) and Sound mastering (four effect slots). Every field applies when it
  * is left and records nothing when it still holds what the score has.
  */
-export function SongInspector({ score, busy, locked, onEdit, styleGroups, master, masterDisabled, onMaster }: {
+export function SongInspector({ score, busy, locked, onEdit, styleGroups, styleOpen: controlledStyleOpen, onStyleOpenChange, master, masterDisabled, onMaster }: {
   score: model.Score;
   /** An edit is in flight. */
   busy: boolean;
@@ -30,12 +30,16 @@ export function SongInspector({ score, busy, locked, onEdit, styleGroups, master
   locked: boolean;
   onEdit: (command: EditCommand) => void | Promise<unknown>;
   styleGroups: { style: ReactNode; layout: ReactNode; page: ReactNode };
+  styleOpen?: boolean;
+  onStyleOpenChange?: (open: boolean) => void;
   master: MasterSettings | undefined;
   masterDisabled: boolean;
   onMaster: (next: MasterSettings) => Promise<unknown> | void;
 }) {
   const { t } = useI18n();
-  const [styleOpen, setStyleOpen] = useState(false), [defaultsOpen, setDefaultsOpen] = useState(false);
+  const [localStyleOpen, setLocalStyleOpen] = useState(false), [defaultsOpen, setDefaultsOpen] = useState(false);
+  const styleOpen = controlledStyleOpen ?? localStyleOpen;
+  const setStyleOpen = (open: boolean) => { onStyleOpenChange?.(open); if (controlledStyleOpen === undefined) setLocalStyleOpen(open); };
   const fields = Object.fromEntries(metadataFields.map(key => [key, score[key]])) as Pick<model.Score, typeof metadataFields[number]>;
   const info = (change: { title?: string; artist?: string; tempo?: number }) => {
     if (locked) return false;

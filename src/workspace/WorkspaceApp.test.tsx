@@ -366,3 +366,19 @@ it('a protected file opens through a password dialog that survives a wrong passw
   expect(workspace.getState().documents).toHaveLength(1);
   expect(workspace.getState().documents[0].id).not.toBe(f.first);
 });
+
+it('handles Ctrl+B and Ctrl+Shift+W shortcuts and forwards onQuit to App',async()=>{
+  const f=fixture(),w=await WorkspaceController.create(f.bridge),bridge=libraryBridge();
+  const library=await WorkspaceLibrary.create(w,bridge,{run:vi.fn(),dispose:vi.fn()},{blocked:()=>null,restoredWorkingDocument:true});
+  const onQuit=vi.fn(),closeAllSpy=vi.spyOn(w,'closeAll');
+  render(<WorkspaceApp workspace={w} library={library} onQuit={onQuit}/>);
+  expect(mocks.props.at(-1)?.onQuit).toBe(onQuit);
+  const editor=screen.getByTestId('active-editor');
+  fireEvent.keyDown(editor,{key:'b',ctrlKey:true});
+  await waitFor(()=>expect(screen.getByRole('dialog')).toBeInTheDocument());
+  fireEvent.keyDown(screen.getByRole('dialog'),{key:'Escape'});
+  await waitFor(()=>expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  fireEvent.keyDown(editor,{key:'W',ctrlKey:true,shiftKey:true});
+  await waitFor(()=>expect(closeAllSpy).toHaveBeenCalledOnce());
+  library.dispose();
+});

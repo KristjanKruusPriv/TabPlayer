@@ -16,6 +16,8 @@ export const en = {
   'action.unfinalize': 'Unfinalize',
   'action.export_score': 'Export score',
   'action.export_gp': 'Export GP',
+  'action.print': 'Print…',
+  'action.quit': 'Quit',
   'action.import_ascii': 'Import ASCII tab…',
   'action.import_midi': 'Import MIDI…',
   'action.import_di_guitar': 'Import Guitar DI…',
@@ -30,6 +32,7 @@ export const en = {
   // Menus
   'menu.file': 'File',
   'menu.file_commands': 'File commands',
+  'menu.stylesheet': 'Stylesheet…',
   'menu.view': 'View',
   'menu.workspace_view': 'Workspace view',
   'menu.help': 'Help',

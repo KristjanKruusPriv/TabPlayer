@@ -17,6 +17,8 @@ export const et: MessageCatalog = {
   'action.unfinalize': 'Ava muutmiseks',
   'action.export_score': 'Ekspordi partituur',
   'action.export_gp': 'Ekspordi GP',
+  'action.print': 'Prindi…',
+  'action.quit': 'Välju',
   'action.import_ascii': 'Impordi ASCII tabulatuur…',
   'action.import_midi': 'Impordi MIDI…',
   'action.import_di_guitar': 'Impordi kitarri DI…',
@@ -31,6 +33,7 @@ export const et: MessageCatalog = {
   // Menus
   'menu.file': 'Fail',
   'menu.file_commands': 'Faili käsud',
+  'menu.stylesheet': 'Stiilileht…',
   'menu.view': 'Vaade',
   'menu.workspace_view': 'Tööruumi vaade',
   'menu.help': 'Abi',

@@ -17,6 +17,8 @@ export const de: MessageCatalog = {
   'action.unfinalize': 'Fertigstellung aufheben',
   'action.export_score': 'Partitur exportieren',
   'action.export_gp': 'GP exportieren',
+  'action.print': 'Drucken…',
+  'action.quit': 'Beenden',
   'action.import_ascii': 'ASCII-Tabulatur importieren…',
   'action.import_midi': 'MIDI importieren…',
   'action.import_di_guitar': 'Gitarren-DI importieren…',
@@ -31,6 +33,7 @@ export const de: MessageCatalog = {
   // Menus
   'menu.file': 'Datei',
   'menu.file_commands': 'Dateibefehle',
+  'menu.stylesheet': 'Stylesheet…',
   'menu.view': 'Ansicht',
   'menu.workspace_view': 'Arbeitsbereich-Ansicht',
   'menu.help': 'Hilfe',

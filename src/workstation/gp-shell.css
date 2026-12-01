@@ -8,9 +8,9 @@
 .gp-brand { display:inline-flex; align-items:center; padding:0 8px 0 2px; color:var(--ws-text); }
 .toolbar.gp-menubar :is(.command-menu,.keyboard-help)>summary { min-height:22px; padding:0 8px; border-radius:3px; font:400 13px/1 var(--tp-font-ui); color:var(--ws-text); }
 .toolbar.gp-menubar .command-menu>section { min-width:248px; width:max-content; max-width:min(360px,calc(100vw - 16px)); }
-.toolbar.gp-menubar .command-menu>section button { display:flex; align-items:center; justify-content:flex-start; text-align:left; white-space:nowrap; }
-.toolbar.gp-menubar .command-menu>section button:has(kbd) { justify-content:space-between; gap:16px; }
-.toolbar.gp-menubar .command-menu kbd { color:var(--ws-muted); font:11px var(--tp-font-mono); }
+.toolbar.gp-menubar .command-menu>section button { display:flex; align-items:center; justify-content:space-between; gap:16px; width:100%; min-height:26px; padding:4px 10px; border-radius:var(--tp-radius-s); font:400 13px/1.25 var(--tp-font-ui); text-align:left; white-space:nowrap; }
+.toolbar.gp-menubar .command-menu>section button:focus-visible { outline-offset:-2px; }
+.toolbar.gp-menubar .command-menu kbd { margin-left:auto; color:var(--ws-muted); font:11px var(--tp-font-mono); }
 .toolbar.gp-menubar .document-title { margin-left:auto; flex:0 1 auto; }
 
 /* Toolbar: left tools, the transport centred on the window, the views on the right. */
