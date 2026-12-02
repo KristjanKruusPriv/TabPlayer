@@ -9,7 +9,7 @@ import { directory,launch,connect,stop } from './harness.mjs';
 // Help: F1 opens help on the topic for the focused area (the score → Editing the score), the Help menu opens
 // About and updates, and Check for updates reuses the result of the daily GitHub release check. Opening and closing help keeps the unsaved edit, its history and the open tabs, and returns focus.
 const version=JSON.parse(readFileSync('src-tauri/tauri.conf.json','utf8')).version;
-const githubLatest='https://api.github.com/repos/KristjanKruusRIA/TabPlayer/releases/latest';
+const githubLatest='https://api.github.com/repos/KristjanKruusPriv/TabPlayer/releases/latest';
 const newerVersion=`${Number(version.split('.')[0])+1}.0.0`;
 const fixture=resolve(directory,'help-fixture.gp');
 {
@@ -50,7 +50,7 @@ try{
   await help.getByRole('button',{name:'About and updates',exact:true}).click();
   await help.getByRole('button',{name:'Check for updates',exact:true}).click();
   await help.getByRole('status').filter({hasText:`TabPlayer ${newerVersion} is available.`}).waitFor();
-  assert.equal(await help.getByRole('link',{name:'View on GitHub',exact:true}).getAttribute('href'),'https://github.com/KristjanKruusRIA/TabPlayer/releases/latest');
+  assert.equal(await help.getByRole('link',{name:'View on GitHub',exact:true}).getAttribute('href'),'https://github.com/KristjanKruusPriv/TabPlayer/releases/latest');
   await page.keyboard.press('Escape');await help.waitFor({state:'detached'});
   assert.equal(await workspace.evaluate(node=>node===document.activeElement),true,'Closing help returns focus to the score.');
   assert.deepEqual(await state(),before,'Help leaves the edit, its history and the tabs as they were.');

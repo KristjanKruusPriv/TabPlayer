@@ -1729,7 +1729,7 @@ pub fn run() {
 #[tauri::command]
 async fn open_release_page() -> Result<(), String> {
     export::print::open_default(std::path::Path::new(
-        "https://github.com/KristjanKruusRIA/TabPlayer/releases/latest",
+        "https://github.com/KristjanKruusPriv/TabPlayer/releases/latest",
     ))
 }
 
