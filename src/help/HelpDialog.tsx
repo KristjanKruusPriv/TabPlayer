@@ -1,6 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
-import { getHelpTopics, searchHelp, searchTokens, updateStatus, type HelpResult, type HelpTopicId } from './help-topics';
+import type { KeyboardEvent, MouseEvent } from 'react';
+import { invoke, isTauri } from '@tauri-apps/api/core';
+import { getHelpTopics, searchHelp, searchTokens, type HelpResult, type HelpTopicId } from './help-topics';
+import { checkForUpdate, releasesPage, type UpdateResult } from './update-check';
 import { Dialog } from '../ui/Dialog';
 import { useI18n } from '../i18n';
 
@@ -12,7 +14,8 @@ interface Jump { section: string; focus: boolean }
  */
 export function HelpDialog({ initial, initialSection, onClose }: { initial: HelpTopicId; initialSection?: string; onClose: () => void }) {
   const { t } = useI18n();
-  const [topic, setTopic] = useState<HelpTopicId>(initial), [checked, setChecked] = useState<string | null>(null);
+  const [topic, setTopic] = useState<HelpTopicId>(initial), [checked, setChecked] = useState<UpdateResult | null>(null);
+  const [releaseOpenFailed, setReleaseOpenFailed] = useState(false);
   const [query, setQuery] = useState(''), [jump, setJump] = useState<Jump | null>(initialSection ? { section: initialSection, focus: false } : null);
   const list = useId(), title = useId(), prefix = useId(), searchId = useId();
   const input = useRef<HTMLInputElement>(null), results = useRef<HTMLUListElement>(null), pending = useRef(query);
@@ -47,7 +50,28 @@ export function HelpDialog({ initial, initialSection, onClose }: { initial: Help
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [jump]);
 
-  const open = (result: HelpResult) => { setTopic(result.topic); setChecked(null); setQuery(''); setJump({ section: result.section, focus: true }); };
+  useEffect(() => {
+    if (topic !== 'about') return;
+    setReleaseOpenFailed(false);
+    void checkForUpdate().then(setChecked);
+  }, [topic]);
+
+  const checkUpdates = () => {
+    setChecked(null);
+    setReleaseOpenFailed(false);
+    void checkForUpdate().then(setChecked);
+  };
+  const openRelease = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (!isTauri()) return;
+    event.preventDefault();
+    setReleaseOpenFailed(false);
+    void invoke('open_release_page').catch(() => setReleaseOpenFailed(true));
+  };
+  const updateMessage = checked?.status === 'available' ? t('help.update_available', { version: checked.version }) :
+    checked?.status === 'current' ? t('help.update_current') :
+    checked?.status === 'unavailable' ? t('help.update_unavailable') : t('help.update_checking');
+
+  const open = (result: HelpResult) => { setTopic(result.topic); setQuery(''); setJump({ section: result.section, focus: true }); };
   const announcement = !searching ? '' : found.length === 0 ? t('help.no_results', { query: query.trim() }) : found.length === 1 ? t('help.results_one') : t('help.results_other', { count: found.length });
   const fromField = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') { event.preventDefault(); if (found.length) open(found[0]); }
@@ -69,7 +93,7 @@ export function HelpDialog({ initial, initialSection, onClose }: { initial: Help
           <input ref={input} id={searchId} type="search" value={query} placeholder={t('help.search_placeholder')} aria-label={t('help.search_label')} autoComplete="off" spellCheck={false} onChange={event => setQuery(event.target.value)} onKeyDown={fromField} /></div>
         <h3 id={list}>{t('help.topics_heading')}</h3>
         <ul>{shown.map(entry => <li key={entry.id}>
-          <button type="button" data-autofocus={(!searching && entry.id === topic) || undefined} aria-current={entry.id === topic ? 'true' : undefined} onClick={() => { setTopic(entry.id); setChecked(null); setQuery(''); setJump(null); }}>{entry.title}</button>
+          <button type="button" data-autofocus={(!searching && entry.id === topic) || undefined} aria-current={entry.id === topic ? 'true' : undefined} onClick={() => { setTopic(entry.id); setQuery(''); setJump(null); }}>{entry.title}</button>
         </li>)}</ul>
       </nav>
       <div className="help-main">
@@ -86,8 +110,10 @@ export function HelpDialog({ initial, initialSection, onClose }: { initial: Help
             <h4 id={anchor(current.id, section.id)} tabIndex={-1}>{section.title}</h4>
             {section.paragraphs.map((text, index) => <p key={index}>{text}</p>)}
           </section>)}
-          {topic === 'about' && <><button type="button" onClick={() => setChecked(updateStatus(t))}>{t('help.check_for_updates')}</button>
-            <p role="status">{checked ?? ''}</p></>}
+          {topic === 'about' && <><button type="button" onClick={checkUpdates}>{t('help.check_for_updates')}</button>
+            <p role="status">{updateMessage}</p>
+            {checked?.status === 'available' && <a href={releasesPage} target="_blank" rel="noreferrer" onClick={openRelease}>{t('help.update_view_release')}</a>}
+            {releaseOpenFailed && <p role="alert">{t('help.update_open_failed')}</p>}</>}
         </article>}
       </div>
     </div>

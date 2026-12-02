@@ -111,10 +111,6 @@ export function topicFor(element: Element | null): HelpTopicId {
   return helpTargetFor(element).topic;
 }
 
-/** What "Check for updates" reports: this build cannot check, so it says so plainly. */
-export function updateStatus(t?: Translate): string {
-  return (t ?? english)('help.update_status', { version: appVersion });
-}
 
 // ---- Search ----
 

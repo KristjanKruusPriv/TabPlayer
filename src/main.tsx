@@ -16,6 +16,7 @@ import { WorkspaceLibrary } from './workspace/WorkspaceLibrary';
 import type { FileLibraryChangedEvent,ScoreFilesDroppedEvent } from './library/types';
 import { settleLaunchFiles,takeLaunchFiles } from './workspace/launch-files';
 import { getMessage,getResolvedLanguage } from './i18n';
+import { startUpdateChecks } from './help/update-check';
 
 const root=createRoot(document.getElementById('root')!);
 let workspace:WorkspaceController|null=null,preview:RecoveryPreview|null=null;
@@ -146,6 +147,7 @@ async function retry() {
 
 (async()=>{
   renderPreview();
+  if (import.meta.env.VITE_DESKTOP_TEST !== '1') startUpdateChecks();
   const window=getCurrentWindow();
   await window.onCloseRequested(async event=>{
     event.preventDefault();if(closing||pending)return;closing=true;

@@ -7,9 +7,10 @@ import { exporter,model,Settings } from '@coderline/alphatab';
 import { directory,launch,connect,stop } from './harness.mjs';
 
 // Help: F1 opens help on the topic for the focused area (the score → Editing the score), the Help menu opens
-// About and updates, and Check for updates discloses that this release has no update service and the installed
-// version. Opening and closing help keeps the unsaved edit, its history and the open tabs, and returns focus.
+// About and updates, and Check for updates reuses the result of the daily GitHub release check. Opening and closing help keeps the unsaved edit, its history and the open tabs, and returns focus.
 const version=JSON.parse(readFileSync('src-tauri/tauri.conf.json','utf8')).version;
+const githubLatest='https://api.github.com/repos/KristjanKruusRIA/TabPlayer/releases/latest';
+const newerVersion=`${Number(version.split('.')[0])+1}.0.0`;
 const fixture=resolve(directory,'help-fixture.gp');
 {
   const score=new model.Score(),track=new model.Track(),staff=new model.Staff();
@@ -21,6 +22,11 @@ const id=launch({TABPLAYER_TEST_OPEN:fixture});let browser,page;
 try{
   browser=await connect();page=browser.contexts()[0].pages()[0];await waitForWorkspaceIdle(page);
   const errors=[];page.on('pageerror',error=>errors.push(error.message));
+  let updateRequests=0;
+  await page.route(githubLatest,route=>{
+    updateRequests++;
+    return route.fulfill({json:{tag_name:`v${newerVersion}`},headers:{'access-control-allow-origin':'*'}});
+  });
   const library=page.getByRole('dialog',{name:'Library',exact:true});await library.getByRole('heading',{name:'Welcome to TabPlayer',exact:true}).waitFor();await library.getByRole('button',{name:'Close',exact:true}).click();await library.waitFor({state:'hidden'});
   await clickWorkstationButton(page,'Open',{waitForIdle:false});await waitForWorkspaceIdle(page);await page.locator('[aria-label="Music notation"] svg').first().waitFor();
   const workspace=page.getByRole('region',{name:'Score workspace'});
@@ -43,7 +49,8 @@ try{
   assert.match(await help.getByRole('article',{name:'Editing the score'}).textContent(),/command palette/);
   await help.getByRole('button',{name:'About and updates',exact:true}).click();
   await help.getByRole('button',{name:'Check for updates',exact:true}).click();
-  assert.equal(await help.getByRole('status').textContent(),`You have TabPlayer ${version}. This release has no update service. To update, install a newer version; your scores are not affected.`);
+  await help.getByRole('status').filter({hasText:`TabPlayer ${newerVersion} is available.`}).waitFor();
+  assert.equal(await help.getByRole('link',{name:'View on GitHub',exact:true}).getAttribute('href'),'https://github.com/KristjanKruusRIA/TabPlayer/releases/latest');
   await page.keyboard.press('Escape');await help.waitFor({state:'detached'});
   assert.equal(await workspace.evaluate(node=>node===document.activeElement),true,'Closing help returns focus to the score.');
   assert.deepEqual(await state(),before,'Help leaves the edit, its history and the tabs as they were.');
@@ -51,10 +58,12 @@ try{
   await page.locator('summary').filter({hasText:/^Help$/}).click();
   await page.getByRole('button',{name:'About and updates',exact:true}).click();
   await help.getByRole('article',{name:'About and updates'}).filter({hasText:`TabPlayer ${version} for desktop.`}).waitFor();
+  await help.getByRole('status').filter({hasText:`TabPlayer ${newerVersion} is available.`}).waitFor();
+  assert.equal(updateRequests,1,'Reopening About and checking again reuses the saved result.');
   await help.getByRole('button',{name:'Close',exact:true}).click();await help.waitFor({state:'detached'});
   assert.equal(await page.evaluate(()=>document.activeElement!==document.body&&document.activeElement?.isConnected),true,'Closing help from the menu leaves focus in the window.');
   assert.deepEqual(await state(),before);
   assert.deepEqual(errors,[]);
-  console.log(`help: F1 opened Getting started with nothing focused and the editing topic from the score; About disclosed version ${version} with no update service; edits and tabs were unchanged.`);
+  console.log(`help: F1 opened Getting started with nothing focused and the editing topic from the score; About showed installed version ${version} and GitHub release ${newerVersion} after one request; edits and tabs were unchanged.`);
 }catch(error){if(page)await page.screenshot({path:resolve('.analysis/parity/help-failure.png')}).catch(()=>{});throw error;}
 finally{if(browser)await browser.close().catch(()=>{});stop(id);}
