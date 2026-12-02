@@ -15,14 +15,15 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('checks the public GitHub release and compares numeric version components', async () => {
+it('checks the new public GitHub repository even when the previous upstream was checked today', async () => {
+  localStorage.setItem('tabplayer.updateCheck', JSON.stringify({ checkedAt: Date.now(), tag: 'v99.0.0', failed: false }));
   const request = vi.fn(async () => Response.json({ tag_name: 'v1.10.0' }));
   vi.stubGlobal('fetch', request);
   const { checkForUpdate } = await latest();
 
   expect(await checkForUpdate()).toEqual({ status: 'available', version: '1.10.0' });
   expect(request).toHaveBeenCalledWith(
-    'https://api.github.com/repos/KristjanKruusRIA/TabPlayer/releases/latest',
+    'https://api.github.com/repos/KristjanKruusPriv/TabPlayer/releases/latest',
     expect.objectContaining({ credentials: 'omit' }),
   );
 });

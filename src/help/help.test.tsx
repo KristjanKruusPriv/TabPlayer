@@ -40,7 +40,7 @@ it('opens on the given topic, switches topics, discloses update status and keeps
   expect(screen.getByRole('article',{name:'About and updates'})).toHaveTextContent(`TabPlayer ${appVersion} for desktop.`);
   fireEvent.click(topic('Check for updates'));
   await screen.findByText('TabPlayer 1.2.3 is available.');
-  expect(screen.getByRole('link', { name: 'View on GitHub' })).toHaveAttribute('href', 'https://github.com/KristjanKruusRIA/TabPlayer/releases/latest');
+  expect(screen.getByRole('link', { name: 'View on GitHub' })).toHaveAttribute('href', 'https://github.com/KristjanKruusPriv/TabPlayer/releases/latest');
   const close=topic('Close'),check=topic('Check for updates');
   const release=screen.getByRole('link', { name: 'View on GitHub' });release.focus();
   fireEvent.keyDown(release,{key:'Tab'});expect(close).toHaveFocus();

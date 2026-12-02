@@ -1,9 +1,10 @@
 import { browserStorage } from '../i18n/storage';
 import { appVersion } from './help-topics';
 
-const latestRelease = 'https://api.github.com/repos/KristjanKruusRIA/TabPlayer/releases/latest';
-export const releasesPage = 'https://github.com/KristjanKruusRIA/TabPlayer/releases/latest';
-const cacheKey = 'tabplayer.updateCheck';
+const releaseRepository = 'KristjanKruusPriv/TabPlayer';
+const latestRelease = `https://api.github.com/repos/${releaseRepository}/releases/latest`;
+export const releasesPage = `https://github.com/${releaseRepository}/releases/latest`;
+const cacheKey = `tabplayer.updateCheck:${releaseRepository}`;
 const dayMs = 24 * 60 * 60 * 1000;
 
 type Check = { checkedAt: number; tag: string | null; failed: boolean };
