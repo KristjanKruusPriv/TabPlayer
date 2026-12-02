@@ -330,3 +330,7 @@ Measurement scripts (not in the repository, they read the owner's scores): CPU p
   sampler cannot see (the background painting of a viewport around the view is there for that case, and its benefit is not measured).
 * Equivalence is checked on the generated score and the owner's five; the playback probe on the same six, at one tempo each, with one click-seek, one click back to the start, one Last bar jump, one First bar jump, one loop and one far loop each.
 * Lazy loading is alphaTab's default and is how it is used elsewhere; the scrolling measure above was made at 2 s of fast wheel scrolling on this machine, not on a slower one.
+
+## Windows regression check · 2 December 2026
+
+The desktop edit-speed driver passed on `8706f8f` with its generated six-track, 200-bar score. The median time to the first visible edit was 60 ms, the native edit reply took a median of 8 ms, and cursor moves took a median of 7 ms. The median time until the editor was free was 70 ms early in the run and 67 ms late. All 25 draw-equivalence checks agreed with the full render, including five edits that moved line breaks. The optional private-score rerun was unavailable in this session.
