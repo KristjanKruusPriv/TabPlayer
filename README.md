@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/KristjanKruusPriv/TabPlayer/releases/latest"><strong>Download TabPlayer</strong></a>
+  · <a href="https://kristjankruuspriv.github.io/TabPlayer/">Website</a>
   · <a href="#try-it">Try it</a>
   · <a href="#features">Features</a>
   · <a href="#build-from-source">Build from source</a>

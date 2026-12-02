@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TabPlayer | Multi-instrument tablature player and editor</title>
+  <meta name="description" content="Open, practise and edit multi-instrument scores in TabPlayer, a free offline desktop app for Windows, macOS and Linux.">
+  <meta name="theme-color" content="#f5f0e5">
+  <meta property="og:title" content="TabPlayer">
+  <meta property="og:description" content="An offline, multi-instrument tablature player and editor.">
+  <meta property="og:image" content="https://kristjankruuspriv.github.io/TabPlayer/media/tabplayer-score.png">
+  <link rel="icon" href="media/tabplayer-icon.png" type="image/png">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a class="skip" href="#content">Skip to content</a>
+  <header class="masthead">
+    <div class="wrap masthead-inner">
+      <a class="wordmark" href="./"><img src="media/tabplayer-icon.png" width="32" height="32" alt="">TabPlayer</a>
+      <nav aria-label="Main navigation">
+        <a href="#instruments">Instruments</a>
+        <a href="#download">Download</a>
+        <a href="https://github.com/KristjanKruusPriv/TabPlayer">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="content" tabindex="-1">
+    <section class="hero wrap" aria-labelledby="headline">
+      <div class="hero-copy">
+        <h1 id="headline">Play and edit your scores.</h1>
+        <div class="hero-intro">
+          <p>TabPlayer is an offline, multi-instrument tablature player and editor. Slow down a difficult passage or arrange the parts for the instruments you play.</p>
+          <a class="button" href="#download">Download TabPlayer</a>
+          <p class="platform-note">Windows · macOS · Linux</p>
+        </div>
+      </div>
+      <figure class="hero-score">
+        <a class="screenshot" href="media/tabplayer-score.png" aria-label="Open the full-size Windowline screenshot">
+          <img src="media/tabplayer-score.png" width="1560" height="980" fetchpriority="high" alt="TabPlayer showing the Windowline score in standard notation and guitar tablature, with guitar, bass and drums in the track overview">
+        </a>
+        <figcaption><cite>Windowline</cite> <span>Guitar, bass and drums · Bundled example</span></figcaption>
+      </figure>
+    </section>
+
+    <section class="practice" aria-labelledby="practice-title">
+      <div class="wrap practice-inner">
+        <h2 id="practice-title">Work on the part you’re learning.</h2>
+        <dl class="practice-list">
+          <div>
+            <dt>Open a score</dt>
+            <dd>Import Guitar Pro, MIDI or ASCII tab. Open several scores in tabs and switch between parts without losing your place.</dd>
+          </div>
+          <div>
+            <dt>Loop the passage</dt>
+            <dd>Click a beat and press <kbd>Space</kbd> to play from there. Adjust speed or key, solo a track, or practise with a backing recording and metronome.</dd>
+          </div>
+          <div>
+            <dt>Edit and share</dt>
+            <dd>Edit notes, rhythm, techniques and lyrics across tracks and staves. Save a local project or export to Guitar Pro, MusicXML, MIDI, PDF or audio.</dd>
+          </div>
+        </dl>
+      </div>
+    </section>
+
+    <section class="gallery wrap" id="instruments" aria-labelledby="instruments-title">
+      <div class="gallery-lead">
+        <h2 id="instruments-title">See what each instrument is playing.</h2>
+        <p>Follow the part on a fretboard, keyboard or drum kit. Use standard notation, tablature or both where the instrument supports them.</p>
+      </div>
+      <div class="gallery-grid">
+        <figure>
+          <a class="screenshot" href="media/tabplayer-keys.png" aria-label="Open the full-size Lantern Counterpoint screenshot">
+            <img src="media/tabplayer-keys.png" width="1560" height="980" loading="lazy" decoding="async" alt="Piano grand-staff notation with sounding notes highlighted on the on-screen keyboard">
+          </a>
+          <figcaption><cite>Lantern Counterpoint</cite> <span>Piano and seven-string guitar</span></figcaption>
+        </figure>
+        <figure>
+          <a class="screenshot" href="media/tabplayer-drums.png" aria-label="Open the full-size Seven Steps, Five Echoes screenshot">
+            <img src="media/tabplayer-drums.png" width="1560" height="980" loading="lazy" decoding="async" alt="A drum part in standard notation and numeric tablature with the drum kit view open">
+          </a>
+          <figcaption><cite>Seven Steps, Five Echoes</cite> <span>Drum notation and numeric tab</span></figcaption>
+        </figure>
+      </div>
+      <p class="examples">Try any of these scores in the app under <strong>File → Library → Examples</strong>.</p>
+    </section>
+
+    <section class="download" id="download" aria-labelledby="download-title">
+      <div class="wrap download-inner">
+        <div>
+          <h2 id="download-title">Download TabPlayer</h2>
+          <p>Free and open source under the MIT license. Get the latest installers and SHA-256 checksums from GitHub.</p>
+          <a class="button button-light" href="https://github.com/KristjanKruusPriv/TabPlayer/releases/latest">Open the latest release</a>
+        </div>
+        <div>
+          <dl class="packages">
+            <div><dt>Windows x64</dt><dd><code>.msi</code></dd></div>
+            <div><dt>macOS Apple Silicon</dt><dd><code>.dmg</code></dd></div>
+            <div><dt>Linux x64</dt><dd><code>.deb</code> or <code>.AppImage</code></dd></div>
+          </dl>
+          <p class="installer-note">The installers are unsigned. Windows SmartScreen or macOS Gatekeeper may prompt when opening them.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap footer">
+    <span>TabPlayer</span>
+    <a href="https://github.com/KristjanKruusPriv/TabPlayer#readme">Documentation</a>
+    <a href="https://github.com/KristjanKruusPriv/TabPlayer/issues">Report an issue</a>
+    <a href="https://github.com/KristjanKruusPriv/TabPlayer/blob/main/LICENSE">MIT License</a>
+  </footer>
+</body>
+</html>
