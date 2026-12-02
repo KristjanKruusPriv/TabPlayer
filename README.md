@@ -1,5 +1,7 @@
 # TabPlayer
 
+[Download TabPlayer](https://github.com/KristjanKruusPriv/TabPlayer/releases/latest)
+
 A local Rust/Tauri desktop player and editor for guitar and bass tablature. Rust owns document history, file saving, audio rendering and exports. React and alphaTab 1.8.4 provide notation and public score/MIDI generation.
 
 The 0.2.0 expansion implements the advanced editor, native recorded guitar/bass engine, backing audio and PDF/MIDI/WAV exports, plus 25 tuning presets and realistic instrument views. All eight expansion review findings are fixed in `ac0ece7`; all 17 authorized private scores pass native plans and chronological per-attack program agreement. Fresh Windows preset/custom/history/restart and native guitar/bass/drums/keys checks pass. Ordinary frontend checks pass 383 tests plus 10 resource/package tests and typecheck; the independent targeted review found no Critical or Important issues. Fresh Windows installers pass installation, offline playback and removal. Feature-head Windows/macOS/Linux tests, packaging and actual extracted-resource checks all pass in [CI run 38641519103](https://github.com/KristjanKruusRIA/TabPlayer/actions/runs/38641519103). The verified code is integrated and pushed to main. See the [expansion audit](docs/validation/2026-10-14-tabplayer-expansion.md) and [tuning/view validation](docs/validation/2026-10-15-tunings-and-instrument-views.md) for evidence and platform/interchange limits.
