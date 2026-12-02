@@ -1377,6 +1377,7 @@ pub fn run() {
         gp_phrase::read_guitar_pro_phrase,
         gp_phrase::read_guitar_pro_tempo,
         gp_phrase::choose_guitar_pro_source_layout,
+        open_release_page,
         gp_phrase::copy_to_guitar_pro,
         midi_clipboard::copy_midi_file,
         midi_clipboard::read_midi_clipboard,
@@ -1528,6 +1529,7 @@ pub fn run() {
         gp_phrase::read_guitar_pro_phrase,
         gp_phrase::read_guitar_pro_tempo,
         gp_phrase::choose_guitar_pro_source_layout,
+        open_release_page,
         gp_phrase::copy_to_guitar_pro,
         midi_clipboard::copy_midi_file,
         midi_clipboard::read_midi_clipboard,
@@ -1722,6 +1724,13 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[tauri::command]
+async fn open_release_page() -> Result<(), String> {
+    export::print::open_default(std::path::Path::new(
+        "https://github.com/KristjanKruusRIA/TabPlayer/releases/latest",
+    ))
 }
 
 /// Removes the printable PDFs kept for external viewers. Each holds a whole score in plain form.

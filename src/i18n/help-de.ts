@@ -226,5 +226,5 @@ export const helpDe: Record<keyof typeof helpEn, string> = {
   'help.topic.about.title': 'Über & Updates',
   'help.topic.about.version.title': 'Version und Updates',
   'help.topic.about.version.p1': 'TabPlayer {version} für den Desktop.',
-  'help.topic.about.version.p2': 'Diese Version besitzt keinen Update-Dienst. TabPlayer lädt oder installiert niemals selbstständig Updates, und die Überprüfung verändert keine geöffneten Partituren. Der estnische und der deutsche Text wurden nicht von Muttersprachlern geprüft.',
+  'help.topic.about.version.p2': 'Solange TabPlayer geöffnet ist, prüft die Anwendung alle 24 Stunden auf GitHub, ob eine neuere Version verfügbar ist. Öffnen Sie die Veröffentlichung auf GitHub, um sie selbst herunterzuladen und zu installieren. Der estnische und der deutsche Text wurden nicht von Muttersprachlern geprüft.',
 };

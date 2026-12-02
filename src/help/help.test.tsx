@@ -4,17 +4,16 @@ import { cleanup,fireEvent,render,screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { readFileSync } from 'node:fs';
 import { HelpDialog } from './HelpDialog';
-import { appVersion,getHelpTopics,helpTopics,topicFor,updateStatus } from './help-topics';
+import { appVersion,getHelpTopics,helpTopics,topicFor } from './help-topics';
 import { en as enMessages } from '../i18n/en';
 import { et as etMessages } from '../i18n/et';
 import { de as deMessages } from '../i18n/de';
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 it('reports the same version as the native app and its crate',()=>{
   const tauri=JSON.parse(readFileSync('src-tauri/tauri.conf.json','utf8')),cargo=/^version\s*=\s*"([^"]+)"/m.exec(readFileSync('src-tauri/Cargo.toml','utf8'))?.[1];
   expect([tauri.version,cargo]).toEqual([appVersion,appVersion]);
-  expect(updateStatus()).toBe(`You have TabPlayer ${appVersion}. This release has no update service. To update, install a newer version; your scores are not affected.`);
 });
 
 it('chooses the topic for the focused part of the window',()=>{
@@ -30,7 +29,8 @@ it('explains the Mixer and Sound views from their own controls',()=>{
   document.body.innerHTML='';
 });
 
-it('opens on the given topic, switches topics, discloses update status and keeps focus inside',()=>{
+it('opens on the given topic, switches topics, discloses update status and keeps focus inside',async()=>{
+  vi.stubGlobal('fetch', async () => Response.json({ tag_name: 'v1.2.3' }));
   const onClose=vi.fn();render(<HelpDialog initial="editing" onClose={onClose}/>);
   const topic=(name:string)=>screen.getByRole('button',{name});
   expect(topic('Editing the score')).toHaveFocus();expect(topic('Editing the score')).toHaveAttribute('aria-current','true');
@@ -38,12 +38,13 @@ it('opens on the given topic, switches topics, discloses update status and keeps
   expect(screen.getAllByRole('button').map(button=>button.getAttribute('aria-label')??button.textContent)).toEqual(['Close',...helpTopics.map(entry=>entry.title)]);
   fireEvent.click(topic('About and updates'));
   expect(screen.getByRole('article',{name:'About and updates'})).toHaveTextContent(`TabPlayer ${appVersion} for desktop.`);
-  expect(screen.getByRole('status')).toHaveTextContent('');
   fireEvent.click(topic('Check for updates'));
-  expect(screen.getByRole('status')).toHaveTextContent(`You have TabPlayer ${appVersion}. This release has no update service`);
-  const close=topic('Close'),check=topic('Check for updates');check.focus();
-  fireEvent.keyDown(check,{key:'Tab'});expect(close).toHaveFocus();
-  fireEvent.keyDown(close,{key:'Tab',shiftKey:true});expect(check).toHaveFocus();
+  await screen.findByText('TabPlayer 1.2.3 is available.');
+  expect(screen.getByRole('link', { name: 'View on GitHub' })).toHaveAttribute('href', 'https://github.com/KristjanKruusRIA/TabPlayer/releases/latest');
+  const close=topic('Close'),check=topic('Check for updates');
+  const release=screen.getByRole('link', { name: 'View on GitHub' });release.focus();
+  fireEvent.keyDown(release,{key:'Tab'});expect(close).toHaveFocus();
+  fireEvent.keyDown(close,{key:'Tab',shiftKey:true});expect(release).toHaveFocus();
   fireEvent.keyDown(check,{key:'Escape'});expect(onClose).toHaveBeenCalled();
 });
 

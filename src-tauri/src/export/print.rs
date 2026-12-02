@@ -61,8 +61,12 @@ pub fn prepare_and_open(bytes: &[u8], directory: &Path) -> Result<PathBuf, Strin
     })?;
     Ok(path)
 }
-#[cfg(target_os = "windows")]
 pub fn open_pdf(path: &Path) -> Result<(), String> {
+    open_default(path)
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn open_default(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "shell32")]
     unsafe extern "system" {
@@ -94,7 +98,7 @@ pub fn open_pdf(path: &Path) -> Result<(), String> {
     }
 }
 #[cfg(not(target_os = "windows"))]
-pub fn open_pdf(path: &Path) -> Result<(), String> {
+pub(crate) fn open_default(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let program = "open";
     #[cfg(not(target_os = "macos"))]

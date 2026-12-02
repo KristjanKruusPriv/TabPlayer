@@ -227,5 +227,5 @@ export const helpEn = {
   'help.topic.about.title': 'About and updates',
   'help.topic.about.version.title': 'Version and updates',
   'help.topic.about.version.p1': 'TabPlayer {version} for desktop.',
-  'help.topic.about.version.p2': 'This release has no update service. TabPlayer never downloads or installs updates by itself, and checking for updates never changes your open scores. The Estonian and German text has not been reviewed by a native speaker.',
+  'help.topic.about.version.p2': 'TabPlayer checks GitHub for a newer release once every 24 hours while it is open. Open the release on GitHub to download and install it yourself. The Estonian and German text has not been reviewed by a native speaker.',
 } as const;
