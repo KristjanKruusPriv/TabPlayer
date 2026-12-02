@@ -130,10 +130,11 @@ try{
   // ---- Properties dialog (what the Selection tab held) ----
   await openProperties(page,'bar');await page.screenshot({path:resolve(shots,'after-properties-dialog.png')});await closeProperties(page);
   await openProperties(page,'note');
-  await once('Note: Palm mute records setNoteTechniques','setNoteTechniques',async()=>{
+  const palmMute=await once('Note: Palm mute records setNoteTechniques','setNoteTechniques',async()=>{
     const dialog=page.getByRole('dialog',{name:'Properties',exact:true});
     const summary=dialog.locator('summary',{hasText:'Notes & techniques'});if(!await summary.evaluate(n=>n.parentElement.open))await summary.click();
-    await dialog.getByLabel('Palm mute',{exact:true}).check();});
+    await dialog.getByLabel('Palm mute',{exact:true}).click();});
+  assert.equal(palmMute.patch.palmMute,true);
   await openProperties(page,'beat');
   await once('Beat: a 5:3 tuplet records setBeatRhythm','setBeatRhythm',async()=>{
     const dialog=page.getByRole('dialog',{name:'Properties',exact:true});
