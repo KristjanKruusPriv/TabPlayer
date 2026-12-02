@@ -222,3 +222,9 @@ An earlier version of this note listed several packet drivers as passing. Those 
 - Tuning is still high to low and the Tuning dialog's default is still Keep fingering (owner questions unanswered).
 - The hit-target rule (at least 24 px) is checked by the relocation driver for buttons, summaries, tabs and checkboxes in the inspector and the new dialogs, except the pre-existing small checkboxes inside the partial capo, drone and `.check` rows.
 
+
+## Windows regression check · 2 December 2026
+
+The Windows diagnostic build of `e628d94` passed `inspector-relocation.mjs` (32 checks), `inspector-review.mjs` (7 checks) and `parity-tuning-dialog.mjs`. The library label occupies its own row so the instrument and preset selectors have room beside Saved tunings. In German, the narrow sidebar case measured 106 px for Instrument and 159 px for Preset, compared with 87 px and 114 px on the preceding build. English, Estonian and German passed the narrow and wide cases.
+
+The relocation driver now clicks the controlled Palm mute checkbox and verifies the recorded edit after it settles. One Undo restored the preceding state. The remaining owner choices about Properties modality, tuning order and the default tuning action are listed above.
