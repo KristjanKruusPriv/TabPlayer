@@ -387,4 +387,20 @@ describe('di-guitar-import', () => {
     expect(res.summary.notes).toContainEqual({ code: 'unplayable_notes', count: 1 });
     expect(diImportFileName('C:\\takes\\chug/01*.wav')).toBe('C takes chug 01.gp');
   });
+
+  it.each([
+    ['six-string drop G guitar', [57, 52, 48, 43, 38, 31], false],
+    ['six-string guitar an octave down', [52, 47, 43, 38, 33, 26], false],
+    ['seven-string drop G guitar', [62, 57, 53, 48, 43, 38, 31], false],
+    ['four-string bass', [43, 38, 33, 28], true],
+    ['drop D bass', [43, 38, 33, 26], true],
+    ['five-string bass with a high C', [48, 43, 38, 33, 28], true],
+    ['six-string bass', [48, 43, 38, 33, 28, 23], true],
+  ])('writes a %s with its own clef and sound', (_name, tuning, bass) => {
+    const { score } = importDiGuitarNotes([note(tuning.at(-1)!, 0, 0.4)], { ...defaultDiGuitarImportOptions, tuning });
+    const track = score.tracks[0];
+    expect(track.name).toBe(bass ? 'Bass DI' : 'Guitar DI');
+    expect(track.playbackInfo.program).toBe(bass ? 33 : 29);
+    expect(track.staves[0].bars[0].clef).toBe(bass ? model.Clef.F4 : model.Clef.G2);
+  });
 });
