@@ -1,6 +1,7 @@
 import type { PrintLayout } from '../document-settings';
 import type { PageLayout } from '../engraving/types';
 import type { TrackPluginStatus } from '../audio/plugin-host';
+import type { KeySwitchLayout } from './key-switches';
 export type { PrintLayout } from '../document-settings';
 export interface ExportSelection { tracks:number[]; range:{first:number;last:number}|null;staves?:Record<number,number[]> }
 export interface SvgPage { svg:string; widthMm:number; heightMm:number }
@@ -17,7 +18,7 @@ export interface AudioExportOptions { sampleRate:44100|48000;bitDepth:16|24;cont
 export type ExportOptions = (
   | {format:'gp';selection:ExportSelection;backing?:boolean}
   | {format:'gp5';selection:ExportSelection}
-  | {format:'midi';selection:ExportSelection;/** Write each percussion hit on the key its track's drum map gives it, and leave out hits the map silences. Absent is off. */drumMaps?:true}
+  | {format:'midi';selection:ExportSelection;/** Write each percussion hit on the key its track's drum map gives it, and leave out hits the map silences. Absent is off. */drumMaps?:true;/** Write bass tracks for EuroBass 3, with key switches in this layout. Absent is off. */keySwitches?:KeySwitchLayout}
   | {format:'musicxml';selection:ExportSelection}
   | {format:'ascii';selection:ExportSelection}
   | {format:'pdf';selection:ExportSelection;layout:PrintLayout;page?:PageLayout;perTrack?:true}

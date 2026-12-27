@@ -364,3 +364,16 @@ it('offers Apply drum maps for MIDI only, off by default, and sends it only when
   fireEvent.click(screen.getByLabelText('Apply drum maps'));fireEvent.click(screen.getByRole('button',{name:'Export'}));
   expect(submit.mock.calls[1][0]).toMatchObject({format:'midi',drumMaps:true});
 });
+
+it('offers bass key switches for MIDI only while a bass track is selected, off by default',()=>{
+  const score=fixture(),bass=new model.Track(),staff=new model.Staff();bass.name='Bass';bass.addStaff(staff);staff.stringTuning.tunings=[43,38,33,28];score.addTrack(bass);
+  const submit=vi.fn();render(<ExportDialog score={score} layout={layout} busy={false} currentSpeedAvailable={true} onExport={submit} onCancel={()=>{}}/>);
+  const send=()=>{fireEvent.click(screen.getByRole('button',{name:'Export'}));return submit.mock.calls.at(-1)![0];};
+  expect(screen.queryByLabelText('Bass key switches')).toBeNull();
+  fireEvent.change(screen.getByLabelText('Export format'),{target:{value:'midi'}});
+  expect(screen.getByLabelText('Bass key switches')).toHaveValue('off');expect(send()).not.toHaveProperty('keySwitches');
+  fireEvent.change(screen.getByLabelText('Bass key switches'),{target:{value:'djinnbass'}});
+  expect(screen.getByText(/one octave up/)).toBeVisible();expect(send()).toMatchObject({format:'midi',keySwitches:'djinnbass'});
+  fireEvent.click(screen.getByLabelText('Bass'));
+  expect(screen.queryByLabelText('Bass key switches')).toBeNull();expect(send()).not.toHaveProperty('keySwitches');
+});
