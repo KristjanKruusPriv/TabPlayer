@@ -2,7 +2,7 @@ DiGuitarNetV5 ONNX model (`di_guitar_net.onnx`)
 
 Architecture: DiGuitarNetV2(base_ch=40, main_ch=72), 1,018,020 parameters, opset 14 (folded BatchNorm)
 Size: 4079800 bytes
-SHA-256: 6caa4b25b4dc773a89bccb2537039c928df8ae777d4caacf605c1b914e354c36
+SHA-256: 439e6c5779cba7920b6bc4e61ea8f08ff3f4830695c50aa0a40152e1a1bda541
 License: MIT License (TabPlayer)
 
 Training datasets:

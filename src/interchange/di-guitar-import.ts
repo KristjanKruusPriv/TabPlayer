@@ -595,7 +595,9 @@ function velocityToDynamic(velocity: number): model.DynamicValue {
 
 function isLikelyBassTuning(tuningHighToLow: readonly number[]): boolean {
   const lowest = tuningHighToLow.at(-1) ?? 40;
-  return lowest <= 31 && tuningHighToLow.length <= 6;
+  // Low guitars reach bass range too, but their top string stays higher: C3 on a six-string bass, E3 or more here.
+  const highest = tuningHighToLow[0] ?? 64;
+  return lowest <= 31 && highest <= 50 && tuningHighToLow.length <= 6;
 }
 
 /**
