@@ -100,7 +100,7 @@ pub const DRUM_SUBCATEGORIES: &str = "Instrument|Drum";
 pub const DRUM_MAX_EVENTS: usize = 1024;
 
 /// The version the factory reports.
-pub const TEST_PLUGIN_VERSION: &str = "1.0.0";
+pub const TEST_PLUGIN_VERSION: &str = "1.1.0";
 
 /// The largest latency, in frames: one second at 48 kHz. A bigger value in a state or a parameter is refused or clamped.
 pub const MAX_LATENCY: u32 = 48_000;
