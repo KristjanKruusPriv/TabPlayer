@@ -15,7 +15,7 @@ For Codex, add this entry to `config.toml`.
 ```toml
 [mcp_servers.tabplayer]
 command = "node"
-args = ["E:/git/TabPlayer/scripts/tabplayer-mcp.mjs", "E:/Music/Tabs"]
+args = ["C:/path/to/TabPlayer/scripts/tabplayer-mcp.mjs", "C:/path/to/Tabs"]
 ```
 
 For clients that use an `mcpServers` JSON object, merge this entry into their configuration.
