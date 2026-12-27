@@ -1,4 +1,5 @@
 import { midi,model } from '@coderline/alphatab';
+import '../tremolo-guard';
 
 /**
  * Key switches for EuroBass 3 (Kontakt), written into an exported MIDI file.
