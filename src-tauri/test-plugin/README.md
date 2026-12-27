@@ -51,7 +51,7 @@ To make the plug-in produce a large state on its own, for a host that cannot sen
 
 ## Factory
 
-The factory implements `IPluginFactory2` and lists two classes, the gain first: the gain reports the subcategory `Fx` and the drum `Instrument|Drum`; both report version `1.0.0` and vendor `TabPlayer`. It does not set `kUnicode`, because that promises `IPluginFactory3`.
+The factory implements `IPluginFactory2` and lists two classes, the gain first: the gain reports the subcategory `Fx` and the drum `Instrument|Drum`; both report version `1.1.0` and vendor `TabPlayer`. It does not set `kUnicode`, because that promises `IPluginFactory3`.
 
 ## Editor (Windows)
 
