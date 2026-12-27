@@ -76,7 +76,7 @@ const written={
   // Presentation is not written: colours (style) and every stylesheet display choice.
   score:new Set(['title','artist','words','music','subtitle','copyright','masterbars','tracks','stylesheet','style','defaultsystemslayout','systemslayout']),
   // Beaming rules are display grouping.
-  master:new Set(['alternateendings','directions','fermata','isrepeatstart','repeatcount','timesignaturenumerator','timesignaturedenominator','timesignaturecommon','tempoautomations','start','displayscale','displaywidth','beamingrules','tripletfeel']),
+  master:new Set(['alternateendings','directions','fermata','isrepeatstart','repeatcount','section','timesignaturenumerator','timesignaturedenominator','timesignaturecommon','tempoautomations','start','displayscale','displaywidth','beamingrules','tripletfeel']),
   track:new Set(['staves','playbackinfo','name','shortname','color','defaultsystemslayout','systemslayout','isvisibleonmultitrack']),
   // Mute and solo are player state and the port is MIDI routing, not notation.
   playback:new Set(['program','primarychannel','secondarychannel','volume','balance','ismute','issolo','port']),
@@ -86,7 +86,7 @@ const written={
   // Stem direction is display; dynamics are written as directions.
   beat:new Set(['id','notes','isempty','duration','dots','tupletnumerator','tupletdenominator','automations','displaystart','playbackstart','displayduration','playbackduration','overridedisplayduration','preferredbeamdirection','dynamics','gracetype','lyrics','pickstroke','tap','tremolopicking','text','crescendo']),
   // Bend points are written as <bend> elements (their type is derived from them).
-  note:new Set(['id','fret','string','octave','tone','istiedestination','tiedestinationnoteid','tieoriginnoteid','accidentalmode','tabplayercautionary','dynamics','bendtype','bendpoints','iscontinuedbend','accentuated','isstaccato','vibrato','ornament','ishammerpullorigin','hammerpulloriginnoteid','hammerpulldestinationnoteid','slideouttype','slideoriginnoteid','slidetargetnoteid','isghost','ispalmmute','lefthandfinger','righthandfinger']),
+  note:new Set(['id','fret','string','octave','tone','istiedestination','tiedestinationnoteid','tieoriginnoteid','accidentalmode','tabplayercautionary','dynamics','bendtype','bendpoints','iscontinuedbend','accentuated','isstaccato','vibrato','ornament','ishammerpullorigin','hammerpulloriginnoteid','hammerpulldestinationnoteid','slideouttype','slideoriginnoteid','slidetargetnoteid','isghost','ispalmmute','isletring','lefthandfinger','righthandfinger']),
 };
 type Json=Record<string,unknown>;
 const toJson=(score:model.Score):Json=>{const value:unknown=model.JsonConverter.scoreToJson(score);return (typeof value==='string'?JSON.parse(value):value) as Json;};
@@ -366,6 +366,7 @@ function checkHammerPulls(score:model.Score,copy:model.Score){
 
 const noteheadOf=(note:model.Note)=>note.isGhost?'<notehead parentheses="yes">normal</notehead>':'';
 const playOf=(note:model.Note)=>note.isPalmMute?'<play><mute>palm</mute></play>':'';
+const tiedOf=(note:model.Note,links:[string,number][])=>links.map(([type,level])=>`<tied type="${type}" number="${level}"/>`).join('')+(note.isLetRing?'<tied type="let-ring"/>':'');
 const leftFingers:Partial<Record<model.Fingers,string>>={
   [model.Fingers.NoOrDead]:'0',
   [model.Fingers.Thumb]:'1',
@@ -566,6 +567,12 @@ function writePart(track:model.Track,score:model.Score,json:Json,scoreJson:Json,
     const prevFeel=index>0?staff0.bars[index-1].masterBar.tripletFeel:model.TripletFeel.NoTripletFeel;
     const swingXml=swingOf(feel,prevFeel);
     if(first){
+      const section=master.section;
+      if(section&&(section.marker||section.text)){
+        const mark=element('rehearsal',escape(section.marker||section.text));
+        const name=section.marker&&section.text&&section.text!==section.marker?element('rehearsal',escape(section.text),' enclosure="none"'):'';
+        content+=element('direction',element('direction-type',mark+name),' placement="above"');
+      }
       const tempos=[...master.tempoAutomations].sort((a,b)=>a.ratioPosition-b.ratioPosition);
       if(index===0&&!tempos.some(change=>change.ratioPosition===0))tempos.unshift(Object.assign(new model.Automation(),{type:model.AutomationType.Tempo,value:score.tempo,ratioPosition:0,isVisible:true}));
       content+=tempos.map(change=>tempoDirection(change,master)).join('');
@@ -646,7 +653,7 @@ function writePart(track:model.Track,score:model.Score,json:Json,scoreJson:Json,
               if(note.vibrato!==model.VibratoType.None&&note.hasBend&&!bent)unsupported('vibrato on a bend held over a tie');
               const slurred=legato(note,legatos[at],legatos),plucks=fingerOf(note),technical=fingering||bent||mark.technical||slurred||plucks?element('technical',slurred+bent+mark.technical+fingering+plucks):'';
               const marked=(noteIndex===0?held:'')+(mark.ornaments?element('ornaments',mark.ornaments):'')+technical+(mark.articulations?element('articulations',mark.articulations):'');
-              const tied=links.map(([type,level])=>`<tied type="${type}" number="${level}"/>`).join('')+slide(note,slides[at],slides);
+              const tied=tiedOf(note,links)+slide(note,slides[at],slides);
               const timing=rhythm(layout).replace('</duration>',`</duration>${links.map(([type])=>`<tie type="${type}"/>`).join('')}`);
               notes[at]+=element('note',grace+(noteIndex?'<chord/>':'')+written.pitch+placeNoteAttributes(timing,written.accidental,noteheadOf(note))
                 +(tied||marked?element('notations',tied+marked):'')+(at===0&&noteIndex===0?lyrics:'')+playOf(note));
@@ -736,7 +743,7 @@ function writePart(track:model.Track,score:model.Score,json:Json,scoreJson:Json,
               if(note.vibrato!==model.VibratoType.None&&note.hasBend&&!bent)unsupported('vibrato on a bend held over a tie');
               const slurred=legato(note,legatos[at],legatos),plucks=fingerOf(note),technical=fingering||bent||mark.technical||slurred||plucks?element('technical',slurred+bent+mark.technical+fingering+plucks):'';
               const marked=(noteIndex===0?held:'')+(mark.ornaments?element('ornaments',mark.ornaments):'')+technical+(mark.articulations?element('articulations',mark.articulations):'');
-              const tied=links.map(([type,level])=>`<tied type="${type}" number="${level}"/>`).join('')+slide(note,slides[at],slides);
+              const tied=tiedOf(note,links)+slide(note,slides[at],slides);
               const tying=rhythm.replace('</duration>',`</duration>${links.map(([type])=>`<tie type="${type}"/>`).join('')}`);
               // A percussion note names its sound after its ties and before its voice.
               const timing=drum?tying.replace('<voice>',`<instrument id="${drum.id}"/><voice>`):tying;

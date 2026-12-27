@@ -1011,6 +1011,7 @@ export const et: MessageCatalog = {
   'editor.clipboard_guitar_pro_source_mismatch': 'Guitar Pro ei saanud lähtepaigutusega kleepida. Vali salvestatud partituur, millest kopeerisid.',
   'editor.clipboard_midi_complex': 'Mitme partii, kattuvate rütmide või kohandatud trummikaardi jaoks vali Fail → Impordi MIDI.',
   'editor.clipboard_ascii_percussion': 'ASCII tabulatuuri kleepimiseks vali meloodiline noodijoonestik.',
+  'editor.clipboard_ascii_parts': 'Trummide või mitme raja jaoks vali Fail → Impordi ASCII tabulatuur.',
   'editor.clipboard_ascii_staff': 'ASCII tabulatuuri kopeerimiseks vali ühe krihvidega noodijoonestiku noodid.',
   'editor.paste_music': 'Kleebi muusika',
   'editor.choose_a_track': 'Vali rada',

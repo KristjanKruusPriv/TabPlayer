@@ -16,6 +16,7 @@
     "prepare:plugin-host": "node scripts/build-plugin-host.mjs --debug",
     "test:audio-assets": "node --test scripts/prepare-audio.test.mjs",
     "typecheck": "tsc --noEmit",
+    "build:mcp": "node scripts/patch-alphatab.mjs && node scripts/prepare-fonts.mjs && node scripts/prepare-audio.mjs && node scripts/prepare-library.mjs && cargo build --locked --manifest-path src-tauri/Cargo.toml --profile test --example tabplayer-mcp",
     "tauri": "tauri"
   },
   "dependencies": {
@@ -29,6 +30,7 @@
     "react-dom": "19.3.0"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@tauri-apps/cli": "2.12.4",
     "@testing-library/jest-dom": "7.0.1",
     "@testing-library/react": "16.3.3",
@@ -36,10 +38,14 @@
     "@types/node": "26.6.5",
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
+    "ajv": "8.21.0",
     "jsdom": "30.1.2",
     "playwright": "1.64.1",
+    "ts-json-schema-generator": "2.10.0",
+    "tsx": "4.23.16",
     "typescript": "7.0.2",
     "vite": "8.3.4",
-    "vitest": "5.0.4"
+    "vitest": "5.0.4",
+    "zod": "4.6.7"
   }
 }

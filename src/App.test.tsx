@@ -732,6 +732,20 @@ it('pastes ASCII tablature from the Windows text clipboard and ignores text copi
   expect(currentBeat(c).notes[0]?.fret).toBe(4);
 });
 
+it('refuses pasted ASCII text that holds drums or several tracks and leaves the measure alone',async()=>{
+  const c=await setup(),bridge=documentBridges.get(c.getState().documentId)!;
+  await typeFret(4);await waitFor(()=>expect(currentBeat(c).notes[0]?.fret).toBe(4));
+  const kit=['Kit [drum tab Cr Rd HH Tm Sn Bd]','',...['Cr','Rd','HH','Tm','Sn','Bd'].map(name=>`${name}|${name==='Sn'?'-38--38--38--38--':'-----------------'}|`)];
+  const guitar=['Gtr [E A D G B e]','',...['e','B','G','D','A','E'].map(name=>`${name}|-0---0---0---0---|`)];
+  const workspace=screen.getByRole('region',{name:'Score workspace'});let sequence=60;
+  for(const lines of [kit,[...guitar,'',...guitar]]){
+    bridge.readClipboardText=vi.fn().mockResolvedValue({sequence:++sequence,text:lines.join('\n')});
+    fireEvent.keyDown(workspace,{key:'v',ctrlKey:true});
+    expect(await screen.findByRole('alert')).toHaveTextContent('Use File → Import ASCII tab for drums or more than one track.');
+    expect(c.getState().snapshot.project.edits).toHaveLength(1);expect(currentBeat(c).notes[0]?.fret).toBe(4);
+  }
+});
+
 it('copies only the selected notes as ASCII text and retains the exact TabPlayer clip for internal Paste',async()=>{
   const first={track:0,staff:0,bar:0,voice:0,beat:0};
   const c=await setup({...blankProject(),edits:[

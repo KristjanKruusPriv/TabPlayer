@@ -46,6 +46,10 @@ The packages are unsigned. Windows SmartScreen or macOS Gatekeeper may prompt wh
 
 Guitar Pro export can omit some score details, and TabPlayer reports known losses. Keep the native project as your editable copy. [Guitar Pro compatibility notes](docs/validation/2026-11-28-gp8-acceptance-run.md)
 
+## Use TabPlayer with an AI assistant
+
+The [local MCP server](docs/mcp.md) lets an assistant search scores, edit in a session with undo and redo, transcribe guitar or bass, control playback and run batch exports with the desktop app closed. Run `npm ci` and `npm run build:mcp` in the checkout, then point your MCP client at a folder of scores. Saved scores always use new filenames.
+
 ## More views
 
 **Keys in Lantern Counterpoint.** The piano part uses grand-staff notation, and the keyboard highlights the notes at the playhead.

@@ -1,5 +1,6 @@
 import { model } from '@coderline/alphatab';
 import { selectScore } from './selection';
+import { isStandardTabTuning } from '../interchange/ascii-tab';
 import { getPartialCapo } from '../editor/partial-capo';
 import { describeBanjoDrone, getBanjoDrone } from '../editor/banjo-drone';
 /** ", partial capo 5 on strings 1, 2" for a staff with one; string numbers count from the lowest string. */
@@ -55,13 +56,12 @@ function label(note:model.Note,used:Set<string>):string {
   return text;
 }
 
-/** String names from high to low. The highest string is lower-cased when only it repeats the lowest
- * (e over E); any other repeat, as on 7-, 8- and 9-string tunings, uses octave names (E4, B1). */
+/** Short labels for standard guitar and bass. Include octaves for extended or alternate tunings
+ * so a reader can distinguish e.g. a six-string bass from a guitar. */
 function stringNames(tuning:number[]):string[] {
-  let names=tuning.map(pitch=>NAMES[((pitch%12)+12)%12]);
-  const repeated=(list:string[])=>new Set(list).size!==list.length;
-  if(names.length>1&&names[0]===names.at(-1)&&!repeated(names.slice(1)))names[0]=names[0].toLowerCase();
-  else if(repeated(names))names=tuning.map(pitch=>`${NAMES[((pitch%12)+12)%12]}${Math.floor(pitch/12)-1}`);
+  const short=tuning.length<=6&&isStandardTabTuning(tuning);
+  const names=tuning.map(pitch=>NAMES[((pitch%12)+12)%12]+(short?'':String(Math.floor(pitch/12)-1)));
+  if(short&&names.length===6)names[0]=names[0].toLowerCase();
   const width=Math.max(...names.map(name=>name.length));
   return names.map(name=>name.padEnd(width));
 }
@@ -85,6 +85,9 @@ function barText(bar:model.Bar,strings:number,where:string,used:Set<string>,drum
     const notes=onsets.get(beat.playbackStart)??[];notes.push(...beat.notes);onsets.set(beat.playbackStart,notes);
   }
   const starts=[...onsets.keys()].sort((a,b)=>a-b),rows=Array.from({length:strings},()=>'-');
+  // Four columns fit a three-digit drum number and a separator. Keep each slot
+  // the same width so rests and longer gaps survive a text round trip.
+  const slot=drums&&[960,480,240,120].find(ticks=>length%ticks===0&&starts.every(start=>start%ticks===0));
   for(const [index,start] of starts.entries()){
     const next=starts[index+1]??length,cells=Array.from({length:strings},()=>''),claimed=new Set<number>();
     if(drums){
@@ -98,7 +101,7 @@ function barText(bar:model.Bar,strings:number,where:string,used:Set<string>,drum
       const row=strings-note.string;if(!claimed.has(row)){claimed.add(row);cells[row]=label(note,used);}
     }
     // Longer notes get more room: an eighth one dash, a quarter two, up to eight for a whole note.
-    const width=Math.max(1,...cells.map(cell=>cell.length))+Math.min(8,Math.max(1,Math.round((next-start)/480)));
+    const width=slot?4*(next-start)/slot:Math.max(1,...cells.map(cell=>cell.length))+Math.min(8,Math.max(1,Math.round((next-start)/480)));
     cells.forEach((cell,row)=>rows[row]+=cell.padEnd(width,'-'));
   }
   if(!starts.length)rows.forEach((_,row)=>rows[row]+='-'.repeat(8));
@@ -146,16 +149,21 @@ export function exportAsciiTab(score:model.Score,selection:ExportSelection):Uint
       const name=flat(track.name)||`Track ${original+1}`,staffNumber=(selection.staves?.[original]?.[index]??index)+1;
       const drums=drummed?{track,left:{off:0}}:undefined,rowCount=drummed?DRUM_LABELS.length:staff.tuning.length;
       lines.push('',drummed?`${name}${staffCount>1?` (staff ${staffNumber})`:''} [drum tab ${names.join(' ')}]`:`${name}${staffCount>1?` (staff ${staffNumber})`:''} [${low}]${staff.capo?` capo ${staff.capo}`:''}${partialLabel(staff)}${getBanjoDrone(staff)?`, ${describeBanjoDrone(getBanjoDrone(staff)).toLowerCase()}`:''}`);
-      const fresh=()=>({rows:names.map(label=>`${label}|`),labels:[] as {start:number;end:number;text:string;count:string}[]});
+      if(written===1&&selected.tempo!==120)lines.push(`Tempo: ${selected.tempo}`);
+      const showMeter=written===1&&selected.masterBars.some(bar=>bar.timeSignatureNumerator!==4||bar.timeSignatureDenominator!==4);
+      const fresh=()=>({rows:names.map(label=>`${label}|`),labels:[] as {start:number;end:number;text:string;count:string}[],meters:[] as string[]});
       let system=fresh();
       const flush=()=>{
         if(!system.labels.length)return;
-        lines.push('',...headerLines(system.labels),...system.rows);system=fresh();
+        lines.push('');
+        if(showMeter)lines.push('Time: '+system.meters.join(' | '));
+        lines.push(...headerLines(system.labels),...system.rows);system=fresh();
       };
       for(const bar of staff.bars){
         const text=barText(bar,rowCount,`measure ${bar.masterBar.index+1+(selection.range?.first??0)} of ${name}`,used,drums);
         if(system.labels.length&&system.rows[0].length+text.rows[0].length+1>LINE_WIDTH)flush();
         const start=system.rows[0].length;
+        if(showMeter)system.meters.push(`${bar.masterBar.timeSignatureNumerator}/${bar.masterBar.timeSignatureDenominator}`);
         system.rows=system.rows.map((row,line)=>`${row}${text.rows[line]}|`);
         system.labels.push({start,end:start+text.rows[0].length,text:text.header,count:text.count});
       }

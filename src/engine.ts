@@ -71,6 +71,7 @@ export function validateProject(value: unknown): Project {
   if(p.base.kind==='file'&&p.base.readGpTrillRates===true)baseFields.push('readGpTrillRates');
   if(p.base.kind==='file'&&p.base.readGpBendHolds===true)baseFields.push('readGpBendHolds');
   if(p.base.kind==='file'&&p.base.readGpPitchedNotes===true)baseFields.push('readGpPitchedNotes');
+  if(p.base.kind==='file'&&p.base.readMusicXmlMarks===true)baseFields.push('readMusicXmlMarks');
   if(Object.keys(p.base).length!==baseFields.length || baseFields.some(field=>!Object.hasOwn(p.base,field)))throw refusal('engine.invalid_project_base_fields');
   if (p.base.kind === 'blank') {
     tuningValid(p.base.tuning);
@@ -224,7 +225,7 @@ function initialScore(project: Project, canRedo: boolean): {score:model.Score;no
     if (isPowerTabBytes(bytes)) {const imported=importPowerTab(bytes,settings);return {score:imported.score,notice:imported.notice};}
     if (isTablEditBytes(bytes)) {const imported=importTablEdit(bytes,settings);return {score:imported.score,notice:imported.notice};}
     adoptAdmittedBase(project.base.sha256, bytes);
-    return {score:loadInterchangeScore(bytes,settings,appliesFilePartialCapo(project,canRedo),project.base.readGpTrillRates===true,project.base.readGpBendHolds===true,project.base.readGpPitchedNotes===true),notice:null};
+    return {score:loadInterchangeScore(bytes,settings,appliesFilePartialCapo(project,canRedo),project.base.readGpTrillRates===true,project.base.readGpBendHolds===true,project.base.readGpPitchedNotes===true,project.base.readMusicXmlMarks===true),notice:null};
   }
   const score = new Score(); score.title = project.base.title; score.artist = project.base.artist;
   for (let i = 0; i < project.base.measureCount; i++) score.addMasterBar(new MasterBar());
@@ -448,7 +449,7 @@ export interface Checkpoint {
   /** What the first `index` edits and the base were, and whether the file's partial capo applied when the base was loaded: the checkpoint only fits a project that still has them. */
   prefix:string;base:string;partialCapo:boolean;
 }
-const baseKey=(project:ProjectInput):string=>project.base.kind==='file'?`file:${project.base.sha256}:${project.base.readGpTrillRates===true}${project.base.readGpBendHolds===true?':bend-holds':''}${project.base.readGpPitchedNotes===true?':pitched-notes':''}`:JSON.stringify(project.base);
+const baseKey=(project:ProjectInput):string=>project.base.kind==='file'?`file:${project.base.sha256}:${project.base.readGpTrillRates===true}${project.base.readGpBendHolds===true?':bend-holds':''}${project.base.readGpPitchedNotes===true?':pitched-notes':''}${project.base.readMusicXmlMarks===true?':musicxml-marks':''}`:JSON.stringify(project.base);
 /** A checkpoint of `built`, which must be the real rebuild of `project`'s edits (or equal to it) and must not be a document that is edited from now on: it is kept as it is. */
 export function makeCheckpoint(project:ProjectInput,built:BuiltDocument,canRedo:boolean):Checkpoint {
   const normalized=validateProject(project),edits=projectCommands(normalized);

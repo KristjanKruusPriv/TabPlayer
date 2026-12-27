@@ -102,7 +102,14 @@ function prepareHarmonyGpCarriers(score:model.Score,settings:Settings):model.Sco
 }
 
 /** `partialCapo` false leaves a partial capo the file holds unapplied, and a MusicXML time symbol uncarried, as projects logged before those features replay them. */
-export function loadInterchangeScore(bytes:Uint8Array,settings:Settings,partialCapo=true,readExplicitTrillRates=true,readBendHolds=true,readPitchedNotes=true):model.Score {
+export function loadInterchangeScore(bytes:Uint8Array,settings:Settings,partialCapo=true,readExplicitTrillRates=true,readBendHolds=true,readPitchedNotes=true,readMusicXmlMarks=true):model.Score {
+  // The patched MusicXML reader checks this for let-ring ties and section names (scripts/patch-alphatab.mjs).
+  const options=settings.importer as Settings['importer']&{tabPlayerMusicXmlMarks?:boolean},before=options.tabPlayerMusicXmlMarks;
+  options.tabPlayerMusicXmlMarks=readMusicXmlMarks;
+  try {return loadScore(bytes,settings,partialCapo,readExplicitTrillRates,readBendHolds,readPitchedNotes);}
+  finally {options.tabPlayerMusicXmlMarks=before;}
+}
+function loadScore(bytes:Uint8Array,settings:Settings,partialCapo:boolean,readExplicitTrillRates:boolean,readBendHolds:boolean,readPitchedNotes:boolean):model.Score {
   // Before the stock reader, which would otherwise inflate a refused archive first.
   assertArchiveAccepted(bytes,settings.importer.maxDecodingBufferSize);
   const entries=bytes[0]===0x50&&bytes[1]===0x4b?unzip(bytes,settings):undefined;

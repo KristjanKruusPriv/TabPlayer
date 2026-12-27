@@ -147,7 +147,7 @@ struct LoadedCustomModel {
     plan: TractPlan,
 }
 
-pub(crate) struct CachedDiAnalysis {
+pub struct CachedDiAnalysis {
     analysis_id: String,
     summary: DiAnalysisSummary,
     mono_22k: Vec<f32>,
@@ -1422,17 +1422,20 @@ fn build_transcribed_notes(
     }
 
     let mut cands = Vec::<(usize, f32)>::new();
-    for f in 2..n_frames - 2 {
+    // A recording can start on the attack. At frame zero only the next frame
+    // is available to compare against the peak.
+    for f in 0..n_frames - 2 {
+        let prev = f.saturating_sub(1);
         let v4_sc = v4_atk[f];
         let bp_sc = bp_atk[f];
         let ap = di.attack_p[f];
         let is_v4_peak = v4_sc >= atk_thr
-            && ap >= di.attack_p[f - 1] - 0.04
-            && (ap >= di.attack_p[f - 1].max(di.attack_p[f + 1]) || v4_sc >= atk_thr + 0.08);
+            && ap >= di.attack_p[prev] - 0.04
+            && (ap >= di.attack_p[prev].max(di.attack_p[f + 1]) || v4_sc >= atk_thr + 0.08);
         let is_bp_peak = bp_sc >= atk_thr
-            && bp_sc >= bp_atk[f - 1]
+            && bp_sc >= bp_atk[prev]
             && bp_sc >= bp_atk[f + 1]
-            && (bp_sc > bp_atk[f - 1] || bp_sc > bp_atk[f + 1]);
+            && (bp_sc > bp_atk[prev] || bp_sc > bp_atk[f + 1]);
         if is_v4_peak || is_bp_peak {
             cands.push((f, v4_sc.max(bp_sc)));
         }
@@ -2012,7 +2015,27 @@ pub(crate) fn analyze_file_with_plan(
     )
 }
 
-#[cfg(test)]
+impl CachedDiAnalysis {
+    /// Keep the inference results local to a headless client for repeated decoding.
+    pub fn from_file(path: &Path, model: Option<&Path>, id: String) -> Result<Self, String> {
+        let (_, analysis) = if let Some(model) = model {
+            let (_, plan) = load_custom_model_from_path(model)?;
+            analyze_file_with_plan(path, id, &plan)?
+        } else {
+            analyze_file(path, id)?
+        };
+        Ok(analysis)
+    }
+
+    pub fn summary(&self) -> &DiAnalysisSummary {
+        &self.summary
+    }
+
+    pub fn decode(&self, params: &DiDecodeParams) -> Vec<TranscribedDiNote> {
+        build_transcribed_notes(self, params)
+    }
+}
+
 pub(crate) fn analyze_file(
     path: &Path,
     analysis_id: String,

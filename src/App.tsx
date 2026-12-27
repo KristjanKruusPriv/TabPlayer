@@ -637,6 +637,7 @@ export function App({controller,audioBridge,waveformBridge,exportBridge,document
               if(copied&&copied.sequence!==ignoredSequence&&hasAsciiTab(copied.text)){
                 if(location.staff.isPercussion)throw new Error(t('editor.clipboard_ascii_percussion'));
                 const {score}=parseAsciiTab(copied.text),bar=score.masterBars.at(-1)!;
+                if(score.tracks.length>1||score.tracks[0].staves[0].isPercussion)throw new Error(t('editor.clipboard_ascii_parts'));
                 selectedClip=makeMusicClip(score,{kind:'range',range:{start:{bar:0,tick:0},
                   end:{bar:bar.index,tick:bar.calculateDuration(false)},lanes:[{track:0,staff:0,voice:0}]}},'singleTrack');
               }

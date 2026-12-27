@@ -1010,6 +1010,7 @@ export const en = {
   'editor.clipboard_guitar_pro_source_mismatch': 'Guitar Pro refused the source layout. Choose the saved score you copied from.',
   'editor.clipboard_midi_complex': 'Use File → Import MIDI for multiple parts, overlapping rhythms or custom drum mapping.',
   'editor.clipboard_ascii_percussion': 'Choose a melodic staff to paste ASCII tab.',
+  'editor.clipboard_ascii_parts': 'Use File → Import ASCII tab for drums or more than one track.',
   'editor.clipboard_ascii_staff': 'Select music from one fretted staff to copy ASCII tab.',
   'editor.paste_music': 'Paste music',
   'editor.choose_a_track': 'Choose a track',

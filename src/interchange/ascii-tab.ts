@@ -1,4 +1,5 @@
 import { model,Settings } from '@coderline/alphatab';
+import { standardPercussionCatalog } from '../editor/percussion-catalog';
 
 /** What an import found, shown before the score is opened. */
 export interface AsciiTabSummary {title:string;strings:number;tuning:number[];measures:number;ignored:number;notes:string[]}
@@ -9,6 +10,7 @@ const pitchClasses:Record<string,number>={c:0,d:2,e:4,f:5,g:7,a:9,b:11};
 /** Lowest string of the usual tuning for each string count, used to place named tunings in the right octave. */
 const lowestString:Record<number,number>={4:28,5:23,6:40,7:35,8:30};
 const standardTunings:Record<number,number[]>={4:[43,38,33,28],5:[43,38,33,28,23],6:[64,59,55,50,45,40],7:[64,59,55,50,45,40,35],8:[64,59,55,50,45,40,35,30]};
+export const isStandardTabTuning=(tuning:number[])=>standardTunings[tuning.length]?.every((pitch,i)=>pitch===tuning[i])??false;
 const durations=[1,2,4,8,16,32];
 const settings=new Settings();
 /** Characters that belong in tab: dashes, frets, bar lines, technique signs and letters, and spacing. */
@@ -19,16 +21,22 @@ const tailCharacters=/^[-\d|hpbrxX/\\~()<>:.]*$/;
 const remark=/\s{1,8}(?:[xX×]\s?\d{1,3}|\d{1,3}\s?[xX×]|\(?[A-Za-z][A-Za-z .,'!]{0,40}\)?)$/;
 
 const fail=(message:string):never=>{throw new Error(message);};
+const drumRow=/^\s*(Cr|Rd|HH|Tm|Sn|Bd)\s*\|([-\d|: ]+)$/i;
+const partHeading=/^(.+) \[(drum tab Cr Rd HH Tm Sn Bd|[A-Ga-g][#b]?(?: [A-Ga-g][#b]?){3,7}|[A-G][#b]?-?\d(?: [A-G][#b]?-?\d){0,11})\](?: capo (\d+))?/;
+const drumIds=new Set(standardPercussionCatalog.map(entry=>entry.id));
 
 interface TabLine {name:string|null;body:string;dashes:number}
 interface Note {string:number;fret:number;start:number;end:number;hammer?:boolean;slideOut?:boolean;slideIn?:'below'|'above';bend?:number;release?:boolean;vibrato?:boolean;dead?:boolean;ghost?:boolean;harmonic?:boolean}
+type TabEvent=Note|{string:number;articulation:number;start:number;end:number};
+type TabMeasure={width:number;notes:TabEvent[]};
 
 /**
  * A tab line is an optional string name, a bar line, then mostly tab characters. Text after the
  * last bar line, such as "x2" or "Repeat 3 times", is a note to the reader unless it continues the tab.
  */
 function tabLine(line:string):TabLine|null {
-  const match=/^\s*([A-Ga-g][#b]?)?\s*\|(.*)$/.exec(line.trimEnd());if(!match)return null;
+  // Trimmed first: two runs of optional spaces around an optional name would take quadratic time.
+  const match=/^([A-Ga-g][#b]?(?:-?\d)?)?\s*\|(.*)$/.exec(line.trim());if(!match)return null;
   let body=match[2].replace(remark,'');const last=body.lastIndexOf('|');
   if(last>=0){const tail=body.slice(last+1).trim();if(!tailCharacters.test(tail)||!tail.includes('-'))body=body.slice(0,last+1);}
   const marks=[...body].filter(char=>char!==' '),tab=marks.filter(char=>tabCharacters.test(char)).length;
@@ -36,11 +44,15 @@ function tabLine(line:string):TabLine|null {
   return {name:match[1]??null,body,dashes:body.match(/-/g)?.length??0};
 }
 
-/** An implicit clipboard import requires a block of string lines with a written note. */
+/** An implicit clipboard import requires a block of tab lines with a written note. */
 export function hasAsciiTab(text:string):boolean {
   if(text.length>TEXT_LIMIT)return false;
-  let lines=0,dashes=false,sounds=false;
+  let lines=0,dashes=false,sounds=false,drumLines=0,hit=false;
   for(const line of text.split(/\r?\n/)){
+    if(drumRow.test(line)){
+      drumLines++;hit||=/\d/.test(line);
+      if(drumLines===6&&hit)return true;
+    }else{drumLines=0;hit=false;}
     const tab=tabLine(line);
     if(!tab){lines=0;dashes=false;sounds=false;continue;}
     lines++;dashes||=tab.dashes>=4;sounds||=/[\dxX]/.test(tab.body);
@@ -50,6 +62,14 @@ export function hasAsciiTab(text:string):boolean {
 }
 
 const pitchClass=(name:string)=>(pitchClasses[name[0].toLowerCase()]+(name[1]==='#'?1:name[1]==='b'?11:0))%12;
+const hasOctave=(line:TabLine)=>/\d$/.test(line.name??'');
+const openPitch=(line:TabLine)=>pitchClass(line.name!)+12*(1+Number(/-?\d$/.exec(line.name!)![0]));
+
+/** Octaves of neighbouring strings run one way and lie at most an octave apart; string numbers such as e1 B2 G3 do not. */
+function plausibleOctaves(lines:TabLine[]):boolean {
+  const steps=lines.slice(1).map((line,index)=>openPitch(line)-openPitch(lines[index]));
+  return steps.every(step=>step>0&&step<=12)||steps.every(step=>step<0&&step>=-12);
+}
 
 /**
  * True when names run from the lowest string at the top. E A D G B e says so by its case; when the case
@@ -57,6 +77,7 @@ const pitchClass=(name:string)=>(pitchClasses[name[0].toLowerCase()]+(name[1]===
  */
 function lowFirst(lines:TabLine[]):boolean {
   if(lines.some(line=>!line.name))return false;
+  if(lines.every(hasOctave))return openPitch(lines[0])<openPitch(lines.at(-1)!);
   const upper=(line:TabLine)=>/^[A-G]/.test(line.name!);
   if(upper(lines[0])!==upper(lines.at(-1)!))return upper(lines[0]);
   const classes=lines.map(line=>pitchClass(line.name!));
@@ -64,9 +85,15 @@ function lowFirst(lines:TabLine[]):boolean {
   return rising(classes)>rising([...classes].reverse());
 }
 
-function tuningFor(lines:TabLine[]):number[] {
+/** `headed`: TabPlayer writes its rows from the highest string down, even for a banjo's short fifth string. */
+function tuningFor(lines:TabLine[],headed:boolean):number[] {
   if(lines.some(line=>!line.name))return standardTunings[lines.length];
-  const ordered=lowFirst(lines)?lines:[...lines].reverse();
+  const ordered=!headed&&lowFirst(lines)?lines:[...lines].reverse();
+  if(lines.every(hasOctave)){
+    const tuning=ordered.map(openPitch).reverse();
+    if(tuning.some(pitch=>pitch<0||pitch>127))fail('That tuning is outside the MIDI pitch range.');
+    return tuning;
+  }
   const classes=ordered.map(line=>pitchClass(line.name!));
   // The lowest string takes the highest pitch at most a whole step above the usual one, so lowered
   // tunings such as A standard stay low; each higher string is the next pitch up with its name.
@@ -112,9 +139,17 @@ function readNotes(text:string,string:number,ignored:{count:number}):Note[] {
   return notes;
 }
 
+function readHits(text:string,row:number):TabEvent[] {
+  return [...text.matchAll(/\d+/g)].map(match=>{
+    const id=Number(match[0]);
+    if(!drumIds.has(id))fail(`Unknown drum articulation ${match[0]}.`);
+    return {string:row,articulation:id,start:match.index,end:match.index+match[0].length-1};
+  });
+}
+
 /** Groups notes that overlap in columns into beats; a string sounds once per beat. */
-function clusters(notes:Note[]):{start:number;notes:Note[]}[] {
-  const result:{start:number;end:number;notes:Note[]}[]=[];
+function clusters(notes:TabEvent[]):{start:number;notes:TabEvent[]}[] {
+  const result:{start:number;end:number;notes:TabEvent[]}[]=[];
   for(const note of [...notes].sort((a,b)=>a.start-b.start||a.string-b.string)){
     const last=result.at(-1);
     if(last&&note.start<=last.end&&!last.notes.some(other=>other.string===note.string)){last.notes.push(note);last.end=Math.max(last.end,note.end);}
@@ -170,21 +205,41 @@ function header(lines:string[],name:string):string|undefined {
  * Collects runs of tab lines; runs that cannot be a string block, such as a chord chart line, are skipped.
  * When most lines of a run are named strings, unnamed lines at its edges, such as a PM or chord line, are dropped.
  */
-function readBlocks(lines:string[]):{blocks:TabLine[][];skipped:number;unnamed:number} {
+function readBlocks(lines:string[],drums:boolean,headed:boolean):{blocks:TabLine[][];skipped:number;unnamed:number} {
   const runs:TabLine[][]=[];let current:TabLine[]=[],unnamed=0;
   const finish=()=>{
+    // Under a TabPlayer heading a digit is an octave. Elsewhere it may be a string number, or a chord such as G7 beside the block.
+    if(!drums&&!headed){
+      if(!current.every(hasOctave)){
+        let start=0,end=current.length;while(start<end&&hasOctave(current[start]))start++;while(end>start&&hasOctave(current[end-1]))end--;
+        current=current.slice(start,end);
+      }else if(!plausibleOctaves(current))current=current.map(line=>({...line,name:line.name!.replace(/-?\d$/,'')}));
+      if(!current.length)return;
+    }
     if(current.filter(line=>line.name).length*2>current.length){
       let start=0,end=current.length;while(!current[start].name)start++;while(!current[end-1].name)end--;
       unnamed+=current.length-(end-start);current=current.slice(start,end);
     }
     runs.push(current);current=[];
   };
-  for(const line of lines){const tab=tabLine(line);if(tab)current.push(tab);else if(current.length)finish();}
+  for(const line of lines){
+    const row=drums&&drumRow.exec(line);
+    const tab=row?{name:row[1],body:row[2].trimEnd(),dashes:0}:drums?null:tabLine(line);
+    if(tab)current.push(tab);else if(current.length)finish();
+  }
   if(current.length)finish();
+  if(drums){
+    if(!runs.length)fail('No drum tab lines were found.');
+    for(const run of runs){
+      const labels=new Set(run.map(row=>row.name!.toLowerCase()));
+      if(labels.size!==6||run.length!==6)fail('Each drum tab block needs one Cr, Rd, HH, Tm, Sn and Bd line.');
+    }
+    return {blocks:runs,skipped:0,unnamed:0};
+  }
   // A block needs at least one line that is clearly tab; the others may be dense licks with few dashes.
   const candidates=runs.filter(run=>run.some(line=>line.dashes>=4));
   if(!candidates.length)fail('No tab lines were found. Paste one line per string, such as e|--0--3--|.');
-  const blocks=candidates.filter(run=>run.length>=4&&run.length<=8);
+  const blocks=candidates.filter(run=>(run.length>=4&&run.length<=8)||(run.length<=12&&run.every(hasOctave)));
   if(!blocks.length)fail('Each tab block needs 4 to 8 string lines.');
   if(blocks.some(run=>run.length!==blocks[0].length))fail('Every tab block must have the same number of strings.');
   return {blocks,skipped:runs.length-blocks.length,unnamed};
@@ -204,51 +259,132 @@ function measureParts(block:TabLine[]):{segments:string[][];byColumn:boolean} {
   return {segments:block.map(line=>[...columns,line.body.length].map((column,index)=>line.body.slice(index?columns[index-1]+1:0,column))),byColumn:true};
 }
 
-/** Converts ASCII tablature into an editable score: tuning from string names, rhythm from column spacing. */
+/**
+ * Finds the headings TabPlayer writes once per exported part. Tabs from elsewhere put chords or section names in
+ * brackets too, so a heading counts only when it names the strings of the block below it and no tab precedes the first one.
+ */
+function partHeadings(lines:string[]) {
+  const named=(line:string)=>drumRow.exec(line)?.[1]??tabLine(line)?.name??null;
+  const firstRow=lines.findIndex(line=>named(line)!==null);
+  const parts=lines.flatMap((line,index)=>{
+    const match=partHeading.exec(line);if(!match)return [];
+    const drums=match[2].startsWith('drum tab'),labels=drums?match[2].split(' ').slice(2):match[2].split(' ').reverse();
+    let row=index+1;while(row<lines.length&&named(lines[row])===null&&!partHeading.test(lines[row]))row++;
+    if(!labels.every((label,offset)=>named(lines[row+offset]??'')===label))return [];
+    const capo=Number(match[3]??0);if(capo>FRET_LIMIT)fail('That capo is outside the fretboard.');
+    return [{index,name:match[1],drums,capo}];
+  });
+  return parts.length&&parts[0].index<firstRow?parts:[];
+}
+
+/** Converts ASCII tablature into an editable score: pitches from string names or drum IDs, rhythm from column spacing. */
 export function parseAsciiTab(text:string,fallbackTitle=''):AsciiTabImport {
   if(text.length>TEXT_LIMIT)fail('ASCII tab text is limited to 256 KB.');
-  const lines=text.split(/\r?\n/),{blocks,skipped,unnamed}=readBlocks(lines),notes:string[]=[];
-  if(skipped)notes.push(`${skipped} ${skipped===1?'line group that is not a string block was':'line groups that are not string blocks were'} skipped`);
-  if(unnamed)notes.push(`${unnamed} unnamed ${unnamed===1?'line beside the named strings was':'lines beside the named strings were'} skipped`);
-  const strings=blocks[0].length,tuning=tuningFor(blocks[0]);
-  const timeText=header(lines,'time'),time=/^(\d{1,2})\s*\/\s*(\d{1,2})(?!\d)/.exec(timeText??'4/4');
-  let numerator=Number(time?.[1]),denominator=Number(time?.[2]);
-  if(!time||numerator<1||numerator>32||![1,2,4,8,16,32].includes(denominator)){numerator=4;denominator=4;notes.push(`the time "${timeText}" was not understood, so 4/4 is used`);}
+  const lines=text.split(/\r?\n/);
+  let parts=partHeadings(lines);
+  // Without headings, a tab with a string block is read as that block, whatever drum lines stand beside it.
+  let run=0;const strings=lines.some(line=>(run=tabLine(line)?run+1:0)>=4);
+  const drums=parts.length?parts.some(part=>part.drums):!strings&&lines.some(line=>drumRow.test(line));
+  if(!parts.length)parts.push({index:-1,name:'',drums,capo:0});
+  const title=header(lines,'title')??fallbackTitle,artist=header(lines,'artist')??'';
+  const score=new model.Score();score.title=title;score.artist=artist;
+  const notes:string[]=[],ignored={count:0};
+  const timeLines=lines.flatMap(line=>/^\s*time\s*[:=](.*)$/i.exec(line)?.[1]??[]);
+  const listed=(line:string)=>line.includes('|')&&line.split('|').every(meter=>/^\s*\d{1,2}\s*\/\s*\d{1,2}\s*$/.test(meter));
+  const meterList=timeLines.some(listed);
+  const meters=timeLines.flatMap(line=>listed(line)?line.split('|'):[line]).map(meter=>meter.trim());
+  if(!meters.length)meters.push(header(lines,'time')??'4/4');
+  const readTime=(text:string)=>{
+    const time=/^(\d{1,2})\s*\/\s*(\d{1,2})(?!\d)/.exec(text);
+    const numerator=Number(time?.[1]),denominator=Number(time?.[2]);
+    if(numerator>=1&&numerator<=32&&durations.includes(denominator))return {numerator,denominator};
+    return null;
+  };
+  let times=meters.map(readTime);
+  if(!meterList&&!times[0])notes.push(`the time "${meters[0]}" was not understood, so 4/4 is used`);
   const tempoText=header(lines,'tempo'),tempoMatch=/^\d+(\.\d+)?/.exec(tempoText??'120');let tempo=Number(tempoMatch?.[0]);
   if(!tempoMatch||tempo<1||tempo>999){tempo=120;notes.push(`the tempo "${tempoText}" was not understood, so 120 BPM is used`);}
-  const ignored={count:0},measures:{width:number;notes:Note[]}[]=[];let byColumn=false;
+  let read=parts.map((part,index)=>readPart(lines.slice(part.index+1,parts[index+1]?.index),part.drums,part.index>=0));
+  if(read.some(part=>part.measures.length!==read[0].measures.length)){
+    // TabPlayer writes parts of one length. Otherwise the headings mark sections of one tab, unless their strings differ.
+    const same=parts.every((part,index)=>!part.drums&&part.capo===parts[0].capo&&read[index].tuning.join()===read[0].tuning.join());
+    if(!same)fail('All tab parts need the same number of measures.');
+    parts=[{...parts[0],index:-1,name:''}];read=[readPart(lines,false,true)];
+    read[0].notes.push('the parts have different lengths, so they were joined into one track');
+  }
+  for(const [index,part] of parts.entries()){
+    const {measures,tuning}=read[index];notes.push(...read[index].notes);ignored.count+=read[index].ignored.count;
+    if(!index){
+      if(meterList&&times.includes(null))fail('Invalid time signature in tab.');
+      if(times.length>1&&(times.length!==measures.length||times.includes(null))){
+        if(meterList)fail('Give one time signature per measure or one for the entire tab.');
+        // Separate Time lines that do not cover every measure come from a pasted tab, not from TabPlayer.
+        if(new Set(meters).size>1)notes.push('only the first of several time signatures is used');
+        times=[times[0]];
+      }
+      for(let bar=0;bar<measures.length;bar++){
+        const {numerator,denominator}=times[bar]??times[0]??{numerator:4,denominator:4};
+        const master=new model.MasterBar();master.timeSignatureNumerator=numerator;master.timeSignatureDenominator=denominator;
+        if(!bar)master.tempoAutomations=[model.Automation.buildTempoAutomation(false,0,tempo,2)];
+        score.addMasterBar(master);
+      }
+    }
+    addPart(score,part.name,tuning,measures,part.capo);
+  }
+  score.finish(settings);
+  const tuning=score.tracks[0].staves[0].tuning;
+  if(parts.length>1)notes.push(`imported ${parts.length} tracks${drums?' including percussion':''}`);
+  return {score,summary:{title,strings:tuning.length,tuning,measures:score.masterBars.length,ignored:ignored.count,notes}};
+}
+
+function readPart(lines:string[],drums:boolean,headed:boolean) {
+  const notes:string[]=[],ignored={count:0},{blocks,skipped,unnamed}=readBlocks(lines,drums,headed);
+  if(skipped)notes.push(`${skipped} ${skipped===1?'line group that is not a string block was':'line groups that are not string blocks were'} skipped`);
+  if(unnamed)notes.push(`${unnamed} unnamed ${unnamed===1?'line beside the named strings was':'lines beside the named strings were'} skipped`);
+  const strings=drums?0:blocks[0].length,tuning=drums?[]:tuningFor(blocks[0],headed);
+  const measures:TabMeasure[]=[];let byColumn=false;
   for(const block of blocks){
     const parts=measureParts(block),segments=parts.segments;byColumn||=parts.byColumn;
-    const count=Math.max(...segments.map(line=>line.length)),reversed=lowFirst(block);
+    const count=Math.max(...segments.map(line=>line.length)),reversed=!drums&&!headed&&lowFirst(block);
     for(let index=0;index<count;index++){
-      const parts=segments.map(line=>line[index]??'');
+      const parts=segments.map(line=>drums?(line[index]??'').replace(/^:|:$/g,''):line[index]??'');
       // Doubled bar lines and the space before the first bar line hold nothing.
       if(parts.every(part=>!part.trim()))continue;
-      const found=parts.flatMap((part,line)=>readNotes(part,reversed?line+1:strings-line,ignored));
-      if(index===count-1&&!found.length)continue;
+      const found=parts.flatMap((part,line)=>drums?readHits(part,line):readNotes(part,reversed?line+1:strings-line,ignored));
+      if(!drums&&index===count-1&&!found.length)continue;
       measures.push({width:Math.max(...parts.map(part=>part.length)),notes:found});
     }
   }
   if(byColumn)notes.push('some lines have a different number of bar lines, so their notes were placed by column');
   if(!measures.length)fail('No measures were found between the bar lines.');
   if(measures.length>MEASURE_LIMIT)fail(`ASCII tab import is limited to ${MEASURE_LIMIT} measures.`);
-  const title=header(lines,'title')??fallbackTitle,artist=header(lines,'artist')??'';
-  const score=new model.Score();score.title=title;score.artist=artist;
-  const track=new model.Track(),bass=strings<=5;track.name=bass?'Bass':'Guitar';track.shortName=track.name;
-  track.playbackInfo.program=bass?33:25;track.playbackInfo.primaryChannel=0;track.playbackInfo.secondaryChannel=1;
-  const staff=new model.Staff();staff.stringTuning.tunings=[...tuning];staff.showTablature=true;staff.showStandardNotation=true;track.addStaff(staff);score.addTrack(track);
+  return {measures,tuning,notes,ignored};
+}
+
+function addPart(score:model.Score,name:string,tuning:number[],measures:TabMeasure[],capo:number) {
+  const track=new model.Track(),drums=!tuning.length,bass=tuning.length>=4&&tuning.length<=6&&tuning[0]<55;
+  track.name=name||(drums?'Drums':bass?'Bass':'Guitar');track.shortName=track.name.slice(0,12);
+  const channel=(offset:number)=>{const index=(score.tracks.length*2+offset)%15;return index>=9?index+1:index;};
+  track.playbackInfo.program=drums?0:bass?33:25;track.playbackInfo.primaryChannel=drums?9:channel(0);track.playbackInfo.secondaryChannel=drums?9:channel(1);
+  const staff=new model.Staff();staff.isPercussion=drums;staff.capo=capo;staff.stringTuning.tunings=[...tuning];staff.showTablature=!drums;staff.showStandardNotation=true;track.addStaff(staff);score.addTrack(track);
   for(const [index,measure] of measures.entries()){
-    const master=new model.MasterBar();master.timeSignatureNumerator=numerator;master.timeSignatureDenominator=denominator;score.addMasterBar(master);
-    if(index===0)master.tempoAutomations=[model.Automation.buildTempoAutomation(false,0,tempo,2)];
-    const bar=new model.Bar();bar.clef=tuning[0]<55?model.Clef.F4:model.Clef.G2;const voice=new model.Voice();bar.addVoice(voice);staff.addBar(bar);
-    const add=(value:{duration:number;dots:number},notes:Note[])=>{
+    const {timeSignatureNumerator:numerator,timeSignatureDenominator:denominator}=score.masterBars[index];
+    const bar=new model.Bar();bar.clef=drums?model.Clef.Neutral:tuning[0]<55?model.Clef.F4:model.Clef.G2;const voice=new model.Voice();bar.addVoice(voice);staff.addBar(bar);
+    const add=(value:{duration:number;dots:number},notes:TabEvent[])=>{
       const beat=new model.Beat();beat.duration=value.duration as model.Duration;beat.dots=value.dots;
-      for(const source of notes)beat.addNote(note(source));voice.addBeat(beat);
+      for(const source of notes)beat.addNote('articulation' in source?Object.assign(new model.Note(),{percussionArticulation:source.articulation}):note(source));
+      voice.addBeat(beat);
     };
     const beats=clusters(measure.notes);
     // An empty measure holds one rest per beat of the time signature.
     if(!beats.length){for(let rest=0;rest<numerator;rest++)add({duration:denominator,dots:0},[]);continue;}
-    const plan=rhythm(beats.map(beat=>beat.start),measure.width,numerator,denominator);
+    const starts=beats.map(beat=>beat.start);
+    // Exported drums have one padding column followed by four columns per slot.
+    // Older files use variable spacing and follow the regular rhythm inference.
+    const total=(measure.width-1)/4,grid=total*denominator/numerator;
+    const plan=drums&&Number.isInteger(total)&&durations.includes(grid)&&starts.every(start=>start%4===1)
+      ?{slots:starts.map(start=>(start-1)/4),end:total,total,grid}
+      :rhythm(starts,measure.width,numerator,denominator);
     if(plan.slots[0]>0)values(plan.slots[0],plan.grid).forEach(value=>add(value,[]));
     beats.forEach((beat,position)=>{
       const [sounding,...rest]=values((plan.slots[position+1]??plan.end)-plan.slots[position],plan.grid);
@@ -256,8 +392,6 @@ export function parseAsciiTab(text:string,fallbackTitle=''):AsciiTabImport {
     });
     values(plan.total-plan.end,plan.grid).forEach(value=>add(value,[]));
   }
-  score.finish(settings);
-  return {score,summary:{title,strings,tuning,measures:measures.length,ignored:ignored.count,notes}};
 }
 
 function note(source:Note):model.Note {

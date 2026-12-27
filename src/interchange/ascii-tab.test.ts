@@ -1,11 +1,30 @@
 import { expect,it } from 'vitest';
 import { model,Settings } from '@coderline/alphatab';
-import { asciiTabFileName,parseAsciiTab } from './ascii-tab';
+import { asciiTabFileName,hasAsciiTab,parseAsciiTab } from './ascii-tab';
 import { exportGpInterchange,loadInterchangeScore } from './gp';
 
 const settings=new Settings();
 const beats=(score:model.Score,bar:number)=>score.tracks[0].staves[0].bars[bar].voices[0].beats.map(beat=>[beat.duration,beat.dots,beat.isRest?'rest':beat.notes.map(note=>`${note.string}:${note.fret}`).sort().join(' ')]);
 const block=(...lines:string[])=>lines.join('\n');
+
+it('reads numeric drum tab with stacked hits, silent measures and wrapped systems',()=>{
+  const text=block('Kit [drum tab Cr Rd HH Tm Sn Bd]','',
+    'Cr|-----------------|---------|','Rd|-----------------|---------|',
+    'HH|-42--42--42--42--|---------|','Tm|-----------------|---------|',
+    'Sn|-----38------38--|---------|','Bd|-36------36------|---------|','',
+    'Cr|-49-------|','Rd|----------|','HH|----------|','Tm|----------|','Sn|----------|','Bd|-35-------|');
+  expect(hasAsciiTab(text)).toBe(true);
+  const {score,summary}=parseAsciiTab(text);
+  expect(summary).toMatchObject({measures:3,strings:0,tuning:[]});
+  const kit=score.tracks[0],bars=kit.staves[0].bars;
+  expect(kit.isPercussion).toBe(true);
+  expect(kit.playbackInfo.primaryChannel).toBe(9);
+  const hits=(bar:number)=>bars[bar].voices[0].beats.map(beat=>beat.notes.map(n=>n.percussionArticulation).sort());
+  expect(hits(0)).toEqual([[36,42],[38,42],[36,42],[38,42]]);
+  expect(bars[1].voices[0].beats.every(beat=>beat.isRest)).toBe(true);
+  expect(hits(2)).toEqual([[35,49]]);
+  expect(()=>parseAsciiTab(text.replace('49','999'))).toThrow(/drum/i);
+});
 
 it('reads header fields, named standard tuning, spacing rhythm and chords',()=>{
   const {score,summary}=parseAsciiTab(block(
@@ -191,6 +210,21 @@ it('explains text it cannot import',()=>{
   expect(()=>parseAsciiTab('-'.repeat(300_000))).toThrow('ASCII tab text is limited to 256 KB.');
 });
 
+it('reads bracketed chords and repeated time lines in a pasted tab as one continuous part',()=>{
+  const system=(bars:number)=>block(...['e','B','G','D','A','E'].map(name=>`${name}|${'--0--3--|'.repeat(bars)}`));
+  const read=(...lines:string[])=>{const {score,summary}=parseAsciiTab(block(...lines));return [score.tracks.length,summary.measures];};
+  // Section headings with chord names are not TabPlayer part headings, whether or not the sections match in length.
+  expect(read('Verse [C G D A]',system(2),'','Chorus [G D A E]',system(2))).toEqual([1,4]);
+  expect(read('Verse [C G D A]',system(2),'','Chorus [G D A E]',system(3))).toEqual([1,5]);
+  // Bars written before the first heading stay in the tab, even when the heading gives the tuning.
+  expect(read('Intro',system(2),'','Verse [E A D G B e]',system(1))).toEqual([1,3]);
+  expect(read('Time: 4/4',system(2),'','Time: 4/4',system(1))).toEqual([1,3]);
+  const mixed=parseAsciiTab(block('Time: 3/4',system(2),'','Time: 4/4',system(1)));
+  expect(mixed.score.masterBars.map(bar=>bar.timeSignatureNumerator)).toEqual([3,3,3]);
+  expect(mixed.summary.notes).toEqual(['only the first of several time signatures is used']);
+  expect(()=>parseAsciiTab(block('Time: 3/4 | 4/4',system(3)))).toThrow('Give one time signature per measure or one for the entire tab.');
+});
+
 it('names the imported score file from the source file',()=>{
   expect(asciiTabFileName('riff.txt')).toBe('riff.gp');
   expect(asciiTabFileName('song.final.tab')).toBe('song.final.gp');
@@ -207,4 +241,47 @@ it('reads a header in linear time and treats an empty one as absent',()=>{
   expect(performance.now()-started).toBeLessThan(3000);
   expect(score.title.length).toBeGreaterThan(1000);
   expect(score.artist).toBe('');
+});
+
+const guitarRows=(names:string[],body='-0---2---3---0--')=>names.map(name=>`${name}|${body}|`);
+const standardRows=['e','B','G','D','A','E'];
+
+it('imports the guitar part of a tab that also has a web drum tab',()=>{
+  const {score,summary}=parseAsciiTab([...guitarRows(standardRows),'','Cr|----------------|','HH|x-x-x-x-x-x-x-x-|','Sn|----o-------o---|'].join('\n'));
+  expect(summary.strings).toBe(6);expect(score.tracks).toHaveLength(1);expect(score.tracks[0].staves[0].isPercussion).toBe(false);
+});
+
+it('reads a bar line in a Time line as a meter list only when every piece is a meter',()=>{
+  const time=(line:string)=>{const {score,summary}=parseAsciiTab([line,...guitarRows(standardRows)].join('\n'));return [score.masterBars[0].timeSignatureNumerator,summary.notes];};
+  expect(time('Time: 3/4 | Key: C')).toEqual([3,[]]);
+  expect(time('Time: 3:45 | Capo 2')).toEqual([4,['the time "3:45 | Capo 2" was not understood, so 4/4 is used']]);
+  expect(()=>time('Time: 4/4 | 9/7')).toThrow('Invalid time signature in tab.');
+});
+
+it('joins headed blocks of different lengths in one tuning, and refuses them in different tunings',()=>{
+  const first=['Gtr 1 [E A D G B e]',...guitarRows(standardRows),'',...guitarRows(standardRows)];
+  const {score,summary}=parseAsciiTab([...first,'','Gtr 2 [E A D G B e]',...guitarRows(standardRows)].join('\n'));
+  expect(score.tracks).toHaveLength(1);expect(score.masterBars).toHaveLength(3);
+  expect(summary.notes).toEqual(['the parts have different lengths, so they were joined into one track']);
+  expect(()=>parseAsciiTab([...first,'','Low [D A D G B e]',...guitarRows(['e','B','G','D','A','D'])].join('\n'))).toThrow('All tab parts need the same number of measures.');
+});
+
+it('does not read string numbers or chord names as octaves',()=>{
+  expect(parseAsciiTab(guitarRows(['e1','B2','G3','D4','A5','E6']).join('\n')).summary.tuning).toEqual([64,59,55,50,45,40]);
+  expect(parseAsciiTab(['G7 | 3 2 0 0 0 1 |',...guitarRows(standardRows)].join('\n')).summary).toMatchObject({strings:6,tuning:[64,59,55,50,45,40]});
+  expect(parseAsciiTab(guitarRows(['D4','A3','F3','C3','G2','C2']).join('\n')).summary.tuning).toEqual([62,57,53,48,43,36]);
+});
+
+it('keeps the string order under a TabPlayer heading when the lowest string sounds highest',()=>{
+  const rows=['D4','B3','G3','D3','G4'].map((name,index)=>`${name}|${index===4?'-3--':'----'}|`);
+  const {score}=parseAsciiTab(['Banjo [G4 D3 G3 B3 D4]','',...rows].join('\n')),staff=score.tracks[0].staves[0];
+  expect(staff.tuning).toEqual([62,59,55,50,67]);
+  expect(staff.bars[0].voices[0].beats.flatMap(beat=>beat.notes.map(note=>[note.string,note.fret]))).toEqual([[1,3]]);
+});
+
+it('refuses an impossible capo and reads long whitespace in linear time',()=>{
+  expect(()=>parseAsciiTab(['Guitar [E A D G B e] capo 99999',...guitarRows(standardRows)].join('\n'))).toThrow('That capo is outside the fretboard.');
+  const started=performance.now();
+  parseAsciiTab([' '.repeat(200_000),...guitarRows(standardRows)].join('\n'));
+  expect(performance.now()-started).toBeLessThan(2000);
 });

@@ -221,6 +221,13 @@ pub enum BaseDocument {
             deserialize_with = "present_gp_read_marker"
         )]
         read_gp_pitched_notes: bool,
+        /// Set by new MusicXML imports, which read let-ring ties and section names.
+        #[serde(
+            default,
+            skip_serializing_if = "is_false",
+            deserialize_with = "present_gp_read_marker"
+        )]
+        read_music_xml_marks: bool,
     },
 }
 
@@ -315,6 +322,15 @@ impl Project {
         let gpif = b"Content/score.gpif";
         let has_gpif = bytes.starts_with(b"PK\x03\x04")
             && bytes.windows(gpif.len()).any(|window| window == gpif);
+        // Compressed MusicXML is any other archive. Plain XML starts with a tag after an optional byte order mark.
+        let music_xml = !has_gpif
+            && (bytes.starts_with(b"PK\x03\x04")
+                || bytes.iter().find(|byte| {
+                    !matches!(
+                        byte,
+                        0xEF | 0xBB | 0xBF | 0xFE | 0xFF | 0 | b' ' | b'\t' | b'\r' | b'\n'
+                    )
+                }) == Some(&b'<'));
         Self {
             base: BaseDocument::File {
                 filename,
@@ -323,6 +339,7 @@ impl Project {
                 read_gp_trill_rates: has_gpif,
                 read_gp_bend_holds: has_gpif,
                 read_gp_pitched_notes: has_gpif,
+                read_music_xml_marks: music_xml,
             },
             ..Self::blank()
         }

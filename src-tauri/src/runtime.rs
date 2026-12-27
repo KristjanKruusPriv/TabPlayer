@@ -1361,7 +1361,7 @@ fn export_source_settings(include: bool, settings: &DocumentSettings) -> Option<
     .then_some(settings)
 }
 
-fn prepare_export_backing(
+pub fn prepare_export_backing(
     plan: &PlaybackPlan,
     settings: &DocumentSettings,
     bytes: Option<Vec<u8>>,

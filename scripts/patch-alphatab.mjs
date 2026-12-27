@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 const root = new URL('../node_modules/@coderline/alphatab/', import.meta.url);
 const { version } = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
-if (version !== '1.8.4') throw new Error(`Recheck the navigation repeat fix against alphaTab ${version}.`);
+if (version !== '1.8.4') throw new Error(`Recheck the playback and MusicXML fixes against alphaTab ${version}.`);
 
 const path = new URL('dist/alphaTab.core.mjs', root);
 const original = await readFile(path, 'utf8');
@@ -11,6 +11,20 @@ let source = original.replaceAll('_repeatOnDaCapoReturn', '_repeatOnReturn');
 // The native comparison in docs/validation/2026-11-28-gp8-acceptance-run.md
 // shows that navigation returns replay repeats and honor alternate endings.
 for (const [before, after, fineOnly] of [
+  // loadInterchangeScore turns both MusicXML fixes on for new imports only. Older projects replay without them.
+  // MusicXML 4.0 uses a single visual tied element for an undamped note.
+  ['\t_parseTied(element, note, staff) {\n\t\tconst type = element.getAttribute("type");',
+    '\t_parseTied(element, note, staff) {\n\t\tconst type = element.getAttribute("type");\n' +
+    '\t\tif (type === "let-ring" && this.settings.importer.tabPlayerMusicXmlMarks) { note.isLetRing = true; return; }'],
+  // alphaTab keeps the last rehearsal as the marker. Recover the preceding
+  // boxed letter when the direction also carries an unboxed section name.
+  ['\t\t\t\tmasterBar.section.marker = direction.innerText;',
+    '\t\t\t\tmasterBar.section.marker = direction.innerText;\n' +
+    '\t\t\t\tif (this.settings.importer.tabPlayerMusicXmlMarks) {\n' +
+    '\t\t\t\t\tconst marks = element.getElementsByTagName("rehearsal", true);\n' +
+    '\t\t\t\t\tmasterBar.section.text = direction.innerText;\n' +
+    '\t\t\t\t\tif (marks.length === 2 && marks[1] === direction && direction.getAttribute("enclosure") === "none") masterBar.section.marker = marks[0].innerText;\n' +
+    '\t\t\t\t}'],
   ['\t_previousAlternateEndings = 0;\n\t_state = 0;', '\t_previousAlternateEndings = 0;\n\t_state = 0;\n\t_repeatOnReturn = false;',
     '\t_previousAlternateEndings = 0;\n\t_state = 0;\n\t_repeatOnFineReturn = false;'],
   ['\tprocessCurrent() {\n\t\tconst masterBar = this._score.masterBars[this.index];\n\t\tif (this._state === 0) {',
@@ -90,7 +104,7 @@ for (const [before, after, fineOnly] of [
   if (source.includes(after)) continue;
   const existing = fineOnly && source.includes(fineOnly) ? fineOnly : before;
   const index = source.indexOf(existing);
-  if (index < 0 || index !== source.lastIndexOf(existing)) throw new Error('alphaTab playback code has changed. Recheck the navigation repeat fix.');
+  if (index < 0 || index !== source.lastIndexOf(existing)) throw new Error('alphaTab code has changed. Recheck the playback and MusicXML fixes.');
   source = source.replace(existing, after);
 }
 

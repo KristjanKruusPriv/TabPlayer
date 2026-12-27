@@ -29,6 +29,7 @@ pub mod project;
 pub mod recovery;
 pub mod reveal;
 mod runtime;
+pub use runtime::prepare_export_backing;
 mod session;
 pub mod settings;
 pub mod style_library;

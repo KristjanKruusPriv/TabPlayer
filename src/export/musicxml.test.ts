@@ -80,6 +80,34 @@ function content(score:model.Score){
 }
 
 describe('MusicXML export',()=>{
+  it('lets one note of a chord ring without starting a tie or changing the other notes',()=>{
+    const score=guitar(),beat=score.tracks[0].staves[0].bars[0].voices[0].beats[0];
+    beat.notes[0].isLetRing=true;
+    const other=new model.Note();other.string=3;other.fret=4;beat.addNote(other);
+    score.finish(settings);
+    const bytes=exportMusicXml(score,selectAll(score)),doc=parse(bytes);
+    expect(doc.querySelectorAll('notations > tied[type="let-ring"]')).toHaveLength(1);
+    expect(doc.querySelector('tie[type="let-ring"]')).toBeNull();
+    const back=loadInterchangeScore(bytes,settings).tracks[0].staves[0].bars[0].voices[0].beats[0];
+    expect(back.notes.filter(note=>note.isLetRing).map(note=>note.string)).toEqual([beat.notes[0].string]);
+    expect(back.notes.every(note=>!note.isTieOrigin&&!note.isTieDestination)).toBe(true);
+  });
+
+  it('writes one rehearsal direction per section and reopens its marker and name',()=>{
+    const score=build({copies:2,bars:[0,1,2].map(()=>({numerator:4,denominator:4,voices:[[{duration:model.Duration.Whole}]]}))});
+    score.masterBars[0].section=Object.assign(new model.Section(),{marker:'A',text:'Verse & <intro>'});
+    score.masterBars[1].section=Object.assign(new model.Section(),{marker:'Bridge',text:'Bridge'});
+    score.masterBars[2].section=Object.assign(new model.Section(),{text:'Outro'});
+    const bytes=exportMusicXml(score,selectAll(score)),doc=parse(bytes);
+    expect(texts(doc,'rehearsal')).toEqual(['A','Verse & <intro>','Bridge','Outro']);
+    expect(doc.querySelectorAll('part[id="P2"] rehearsal')).toHaveLength(0);
+    const back=loadInterchangeScore(bytes,settings);
+    expect(back.masterBars[0].section).toMatchObject({marker:'A',text:'Verse & <intro>'});
+    expect(back.masterBars.map(bar=>bar.section?.text)).toEqual(['Verse & <intro>','Bridge','Outro']);
+    const excerpt=exportMusicXml(score,{tracks:[1],range:{first:1,last:1}});
+    expect(texts(parse(excerpt),'rehearsal')).toEqual(['Bridge']);
+  });
+
   it('writes literal core notation for a TAB guitar part',()=>{
     const score=guitar(),before=JSON.stringify(model.JsonConverter.scoreToJson(score));
     const doc=parse(exportMusicXml(score,selectAll(score)));
@@ -1591,7 +1619,6 @@ describe('MusicXML export',()=>{
     ['an unsupported direction',/this direction/,(score:model.Score)=>{score.masterBars[0].addDirection(model.Direction.TargetSegnoSegno);}],
     ['an invalid triplet feel',/this triplet feel/,(score:model.Score)=>{score.masterBars[0].tripletFeel=99 as model.TripletFeel;}],
     ['an invalid alternate ending',/this alternate ending/,(score:model.Score)=>{score.masterBars[1].alternateEndings=256;}],
-    ['a section',/master section/,(score:model.Score)=>{score.masterBars[0].section=Object.assign(new model.Section(),{text:'Verse',marker:'A'});}],
     ['a sounding transposition',/sounding transposition|staff transpositionpitch/,(score:model.Score)=>{score.tracks[0].staves[0].transpositionPitch=2;}],
     ['a later instrument change',/beat automations/,(score:model.Score)=>{score.tracks[0].staves[0].bars[0].voices[0].beats[1].automations.push(Object.assign(new model.Automation(),{type:model.AutomationType.Instrument,value:30}));}],
     ['a gradual mix change',/gradual mix/,(score:model.Score)=>{score.tracks[0].staves[0].bars[0].voices[0].beats[1].automations.push(Object.assign(new model.Automation(),{type:model.AutomationType.Volume,value:8,isLinear:true}));}],

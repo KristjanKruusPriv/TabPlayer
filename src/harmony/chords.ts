@@ -6,7 +6,7 @@ const integer=(value:number,min:number,max:number)=>Number.isInteger(value)&&val
 const pc=(value:number)=>((value%12)+12)%12;
 const natural=[0,2,4,5,7,9,11];
 const degreeBase:Record<ChordDegree,number>={1:0,2:2,3:4,4:5,5:7,6:9,7:11,9:14,11:17,13:21};
-const formulaOrder:ChordFormulaId[]=['major','minor','dim','aug','sus2','sus4','power','6','m6','7','maj7','m7','mMaj7','m7b5','dim7','9','maj9','m9','11','m11','13','7sus4'];
+export const formulaOrder:ChordFormulaId[]=['major','minor','dim','aug','sus2','sus4','power','6','m6','7','maj7','m7','mMaj7','m7b5','dim7','9','maj9','m9','11','m11','13','7sus4'];
 const formulas:Record<ChordFormulaId,Array<[ChordDegree,number]>>={
   major:[[1,0],[3,4],[5,7]],minor:[[1,0],[3,3],[5,7]],dim:[[1,0],[3,3],[5,6]],aug:[[1,0],[3,4],[5,8]],
   sus2:[[1,0],[2,2],[5,7]],sus4:[[1,0],[4,5],[5,7]],power:[[1,0],[5,7]],

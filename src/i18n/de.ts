@@ -1011,6 +1011,7 @@ export const de: MessageCatalog = {
   'editor.clipboard_guitar_pro_source_mismatch': 'Guitar Pro hat das Quelllayout abgelehnt. Wähle die gespeicherte Partitur, aus der du kopiert hast.',
   'editor.clipboard_midi_complex': 'Verwende Datei → MIDI importieren für mehrere Parts, überlappende Rhythmen oder eine eigene Schlagzeugzuordnung.',
   'editor.clipboard_ascii_percussion': 'Wähle zum Einfügen einer ASCII-Tabulatur ein melodisches Notensystem.',
+  'editor.clipboard_ascii_parts': 'Verwende Datei → ASCII-Tabulatur importieren für Schlagzeug oder mehrere Spuren.',
   'editor.clipboard_ascii_staff': 'Wähle zum Kopieren als ASCII-Tabulatur Musik aus einem Notensystem mit Bünden.',
   'editor.paste_music': 'Musik einfügen',
   'editor.choose_a_track': 'Spur auswählen',

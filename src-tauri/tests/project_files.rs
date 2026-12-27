@@ -61,6 +61,31 @@ fn new_guitar_pro_import_persists_its_loading_modes() {
 }
 
 #[test]
+fn new_musicxml_imports_mark_how_they_were_read() {
+    for bytes in [
+        &b"<?xml version=\"1.0\"?><score-partwise/>"[..],
+        b"\xEF\xBB\xBF\r\n<score-partwise/>",
+        b"\xFF\xFE<\0s\0",
+        b"PK\x03\x04META-INF/container.xml",
+    ] {
+        let wire = serde_json::to_value(Project::from_file("song.xml".into(), bytes)).unwrap();
+        assert_eq!(wire["base"]["readMusicXmlMarks"], true);
+        assert!(wire["base"].get("readGpTrillRates").is_none());
+        // A project saved before the marker existed stays without it.
+        let mut older = wire.clone();
+        older["base"]
+            .as_object_mut()
+            .unwrap()
+            .remove("readMusicXmlMarks");
+        let previous: Project = serde_json::from_value(older.clone()).unwrap();
+        assert_eq!(serde_json::to_value(previous).unwrap(), older);
+    }
+    let gp5 = Project::from_file("song.gp5".into(), b"\x18FICHIER GUITAR PRO v5.10");
+    let wire = serde_json::to_value(gp5).unwrap();
+    assert!(wire["base"].get("readMusicXmlMarks").is_none());
+}
+
+#[test]
 fn a_native_file_round_trips_original_bytes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("song.tabplayer");
@@ -72,6 +97,7 @@ fn a_native_file_round_trips_original_bytes() {
         read_gp_trill_rates: false,
         read_gp_bend_holds: false,
         read_gp_pitched_notes: false,
+        read_music_xml_marks: false,
     };
     write_project(&path, &project).unwrap();
     assert_eq!(read_project(&path).unwrap(), project);
@@ -155,6 +181,7 @@ fn file_project() -> Project {
         read_gp_trill_rates: false,
         read_gp_bend_holds: false,
         read_gp_pitched_notes: false,
+        read_music_xml_marks: false,
     };
     project
 }

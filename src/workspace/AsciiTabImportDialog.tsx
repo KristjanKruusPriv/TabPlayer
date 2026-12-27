@@ -25,7 +25,8 @@ export function AsciiTabImportDialog({busy,onImport,onClose}:{busy:boolean;onImp
     try{return {value:parseAsciiTab(pending,title)};}catch(error){return {error:message(error)};}
   },[pending,title]);
   const current=pending===text,result=current&&parsed&&'value' in parsed?parsed.value:null,parseProblem=parsed&&'error' in parsed?parsed.error:null;
-  const summary=result?`${result.summary.measures} ${result.summary.measures===1?'measure':'measures'}, ${result.summary.strings} strings tuned ${[...result.summary.tuning].reverse().map(pitch=>names[pitch%12]).join(' ')}.`
+  const summary=result?`${result.summary.measures} ${result.summary.measures===1?'measure':'measures'}, `
+    +(result.summary.strings?`${result.summary.strings} strings tuned ${[...result.summary.tuning].reverse().map(pitch=>names[pitch%12]).join(' ')}.`:'drum tab.')
     +(result.summary.ignored?` ${result.summary.ignored} unsupported ${result.summary.ignored===1?'mark was':'marks were'} skipped.`:'')
     +result.summary.notes.map(note=>` ${note[0].toUpperCase()}${note.slice(1)}.`).join(''):'';
   const problem=importProblem??fileProblem??parseProblem;
