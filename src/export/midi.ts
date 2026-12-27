@@ -10,12 +10,15 @@ import { mappedKey,resolveDrumMap } from '../audio/drum-map';
 import { scoreFromMusicClip } from '../editor/clipboard-source';
 import type { MusicClip } from '../editor/clipboard-types';
 import type { DrumMapRef } from '../edit-types';
+import { isBassTrack,keySwitchEvents,playForKeySwitches,type AttackSource,type KeySwitchLayout,type PlayedNote } from './key-switches';
 class TrackName extends midi.MidiEvent {
   constructor(track:number,readonly name:string){super(track,0,midi.MidiEventType.Meta);}
   writeTo(stream:io.IWriteable){const bytes=new TextEncoder().encode(this.name);stream.writeByte(255);stream.writeByte(3);midi.MidiFile.writeVariableInt(stream,bytes.length);stream.write(bytes,0,bytes.length);}
 }
 class ExportMidiHandler extends midi.AlphaSynthMidiFileHandler {
-  pairs:{on:midi.NoteOnEvent;off:midi.NoteOffEvent;attack:number}[]=[];
+  pairs:{on:midi.NoteOnEvent;off:midi.NoteOffEvent;attack:number;source?:AttackSource}[]=[];
+  /** The note whose attacks are being generated, on a track written with key switches. */
+  source:AttackSource|null=null;
   private attacks=new Map<number,number>();
   // Guitar Pro mixes are fractional on the 0–16 scale; alphaTab scales them by 8 unrounded
   // and the writer truncates, so round volume and pan as the playback plan does.
@@ -24,9 +27,11 @@ class ExportMidiHandler extends midi.AlphaSynthMidiFileHandler {
   }
   override addNote(track:number,start:number,length:number,key:number,velocity:number,channel:number){
     super.addNote(track,start,length,key,velocity,channel);
-    const attack=this.attacks.get(track)??0;this.attacks.set(track,attack+1);
+    // Attack ordinals name the attacks of an ordinary export, which has none for the target of a legato slide.
+    const source=this.source?{...this.source}:undefined;if(this.source)this.source.nth++;
+    const attack=source?.slideTarget?-1:this.attacks.get(track)??0;if(attack>=0)this.attacks.set(track,attack+1);
     key=Math.max(0,Math.min(127,key));velocity=Math.max(0,Math.min(127,velocity));start+=this.tickShift;
-    this.pairs.push({on:new midi.NoteOnEvent(track,start,channel,key,velocity),off:new midi.NoteOffEvent(track,start+length,channel,key,velocity),attack});
+    this.pairs.push({on:new midi.NoteOnEvent(track,start,channel,key,velocity),off:new midi.NoteOffEvent(track,start+length,channel,key,velocity),attack,...(source?{source}:{})});
   }
 }
 const stateKey=(event:midi.MidiEvent)=> event instanceof midi.ProgramChangeEvent?`p/${event.track}/${event.channel}`:
@@ -37,8 +42,9 @@ function shifted(event:midi.MidiEvent,tick:number,track:number):midi.MidiEvent {
   // Concrete event prototypes retain alphaTab's public binary encoding; source events stay immutable.
   return Object.assign(Object.create(Object.getPrototypeOf(event)),event,{tick,track});
 }
-/** `drumMaps` is each track's stored drum map by track index; present, it is applied to percussion hits as playback applies it. Absent, nothing changes. */
-export interface MidiExportOptions { drumMaps?:ReadonlyArray<DrumMapRef|undefined> }
+/** `drumMaps` is each track's stored drum map by track index; present, it is applied to percussion hits as playback applies it. Absent, nothing changes.
+ * `keySwitches` writes the bass tracks for EuroBass 3, with a key switch for each string and technique. Absent, nothing changes. */
+export interface MidiExportOptions { drumMaps?:ReadonlyArray<DrumMapRef|undefined>;keySwitches?:KeySwitchLayout }
 export function exportMidi(score:model.Score,selection:ExportSelection,options:MidiExportOptions={}):Uint8Array {
   return buildMidiFile(score,selection,options).toBinary();
 }
@@ -61,8 +67,11 @@ function buildMidiFile(score:model.Score,selection:ExportSelection,options:MidiE
   if(melodic.length>15)throw new Error('MIDI supports at most 15 melodic tracks. Select fewer tracks to export.');
   const channels=Array.from({length:16},(_,i)=>i).filter(i=>i!==9);let channel=0;
   for(const track of prepared.tracks){track.playbackInfo.primaryChannel=track.isPercussion?9:channels[channel++];track.playbackInfo.secondaryChannel=track.playbackInfo.primaryChannel;}
-  for(const track of melodic)track.playbackInfo.secondaryChannel=channels[channel++]??track.playbackInfo.primaryChannel;
+  const switched=new Set(options.keySwitches?melodic.filter(isBassTrack).map(track=>track.index):[]);
+  // Key switches act on their own channel, so a track that has them keeps to one.
+  for(const track of melodic)if(!switched.has(track.index))track.playbackInfo.secondaryChannel=channels[channel++]??track.playbackInfo.primaryChannel;
   const settings=new Settings(),handler=new ExportMidiHandler(source,true);const generator=new midi.MidiFileGenerator(prepared,settings,handler);const restores=restoreVolumeAfterFades(generator,handler);
+  if(switched.size)playForKeySwitches(generator,switched,(note,slideTarget)=>{handler.source=note?{note,nth:0,slideTarget}:null;});
   generator.applyTranspositionPitches=true;generator.generate();
   const performed=generator.tickLookup.masterBars.map(bar=>({bar:bar.masterBar.index,startTick:bar.start+source.tickShift,endTick:bar.end+source.tickShift}));
   if(options.drumMaps){
@@ -91,7 +100,7 @@ function buildMidiFile(score:model.Score,selection:ExportSelection,options:MidiE
   if(invalid.length){
     // Use the same source-note proof and public unbrushed duration as playback.
     const durations=new Map(deadBrushMidiDurations(selectStaves(score,selection)).map(value=>[`${value.track}/${value.attack}`,value.length]));
-    for(const pair of invalid){const length=durations.get(`${pair.on.track}/${pair.attack}`);if(!length)throw new Error('MIDI export could not recover a nonpositive note duration.');pair.off.tick=pair.on.tick+length;}
+    for(const pair of invalid){const length=pair.source?.slideTarget?1:durations.get(`${pair.on.track}/${pair.attack}`);if(!length)throw new Error('MIDI export could not recover a nonpositive note duration.');pair.off.tick=pair.on.tick+length;}
   }
   // A note's own start, length and velocity settings, found by the same attack ordinals as the corrections above.
   const audible=new Map((hasNoteAudio(score)?noteAudioMidiAdjustments(selectStaves(score,selection)):[]).map(value=>[`${value.track}/${value.attack}`,value]));
@@ -112,7 +121,7 @@ function buildMidiFile(score:model.Score,selection:ExportSelection,options:MidiE
     const previous=segments.at(-1),start=Math.max(0,bar.start+source.tickShift+Math.min(0,...leading)),end=bar.end+source.tickShift;
     if(previous&&start<=previous.end)previous.end=Math.max(previous.end,end);else segments.push({start,end});
   }
-  let offset=0;
+  let offset=0;const played=new Map<number,PlayedNote[]>();
   for(const segment of segments) {
     const state=new Map<string,midi.MidiEvent>();
     for(const e of events){if(e.tick>segment.start)break;const key=stateKey(e);if(key)state.set(key,e);}
@@ -130,10 +139,22 @@ function buildMidiFile(score:model.Score,selection:ExportSelection,options:MidiE
       const start=Math.min(outputTick(Math.max(on.tick-segment.start,0)+offset),end-1);
       // Even the shortest attack must retain a note-off after resampling.
       const stop=Math.min(Math.max(outputTick(off.tick-segment.start+offset),start+1),end);
+      if(switched.has(on.track)&&on.channel!==GOLPE_CHANNEL){
+        const notes=played.get(on.track)??[];played.set(on.track,notes);
+        notes.push({on:start,off:stop,key:on.noteKey,velocity:on.noteVelocity,source:pair.source});continue;
+      }
       output.addEvent(shifted(on,start,track));
       output.addEvent(shifted(off,stop,track));
     }
     offset+=segment.end-segment.start;
+  }
+  if(options.keySwitches&&played.size){
+    const tempos=output.tracks[0].events.filter(e=>e instanceof midi.TempoChangeEvent);
+    const ticks=(ms:number,tick:number)=>ms/60000*(tempos.filter(e=>e.tick<=tick).at(-1)?.beatsPerMinute??120)*output.division;
+    for(const [index,notes] of played){
+      const track=remap.get(index)!,channel=prepared.tracks.find(t=>t.index===index)!.playbackInfo.primaryChannel;
+      for(const {tick,on,key,velocity} of keySwitchEvents(notes,options.keySwitches,ticks,outputTick(offset)))output.addEvent(on?new midi.NoteOnEvent(track,tick,channel,key,velocity):new midi.NoteOffEvent(track,tick,channel,key,velocity));
+    }
   }
   for(let track=0;track<=selection.tracks.length;track++)output.addEvent(new midi.EndOfTrackEvent(track,outputTick(offset)));
   return output;

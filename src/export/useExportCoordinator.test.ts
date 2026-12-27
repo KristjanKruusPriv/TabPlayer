@@ -551,3 +551,16 @@ it('applies the stored drum map to the exported MIDI only when the option is on'
   expect(keys(saved[0]).every(k=>k===38)&&keys(saved[0]).length>0).toBe(true);
   expect(keys(saved[1]).length).toBe(keys(saved[0]).length);expect(keys(saved[1]).every(k=>k===40)).toBe(true);
 });
+
+it('writes bass key switches to the exported MIDI only when a layout is chosen',async()=>{
+  const score=music();score.tracks[0].staves[0].stringTuning.tunings=[43,38,33,28];
+  for(const bar of score.tracks[0].staves[0].bars)for(const beat of bar.voices[0].beats){beat.notes=[];const n=new model.Note();n.string=1;n.fret=3;beat.addNote(n);beat.isEmpty=false;}
+  score.finish(new Settings());
+  const saved:Uint8Array[]=[],api=native();api.exportMidi=async bytes=>{saved.push(bytes);return true;};
+  const {result}=renderHook(()=>useExportCoordinator({revision:1,score,settings:defaultDocumentSettings(),currentSpeed:1,bridge:{readBackingAsset:async()=>{throw new Error('Unexpected backing read.');},confirmExport:async()=>true,exportGp:async()=>true},native:api}));
+  const selection={tracks:[0],range:{first:0,last:0}};
+  await act(async()=>{await result.current.run({format:'midi',selection});await result.current.run({format:'midi',selection,keySwitches:'eurobass'});});
+  const keys=(bytes:Uint8Array)=>{const out:number[]=[];for(let i=0;i<bytes.length-2;i++)if(bytes[i]===0x90&&bytes[i+2]>0&&bytes[i+2]<128)out.push(bytes[i+1]);return out;};
+  expect(keys(saved[0])).toContain(31);expect(keys(saved[0])).not.toContain(127);
+  expect(keys(saved[1])).toEqual(expect.arrayContaining([127,43]));expect(keys(saved[1])).not.toContain(31);
+});
